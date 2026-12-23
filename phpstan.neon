@@ -1,0 +1,14 @@
+parameters:
+    level: 9
+    paths:
+        - src
+        - examples
+    treatPhpDocTypesAsCertain: true
+    ignoreErrors:
+        # PHP's built-in FFI stub cannot statically know C symbols or struct fields loaded from resources/xls_ffi.h.
+        -
+            message: '#Call to an undefined method FFI::xls_[a-zA-Z0-9_]+\(\)\.#'
+            path: src/Readers/XlsFfiReader.php
+        -
+            message: '#Access to an undefined property FFI\\CData::\$[a-zA-Z0-9_]+\.#'
+            path: src/Readers/XlsFfiReader.php

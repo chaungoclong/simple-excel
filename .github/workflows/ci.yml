@@ -1,0 +1,157 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  quality:
+    name: Quality (PER-CS2.0 & PHPStan Level 9)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: ffi, gd, iconv, zip
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Lint (PER-CS2.0)
+        run: composer lint
+
+      - name: Static analysis (PHPStan Level 9)
+        run: composer analyse
+
+  tests-native:
+    name: ${{ matrix.os }} (PHP ${{ matrix.php }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        php: ['8.3', '8.4']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout chaungoclong/php-ext-libxls
+        uses: actions/checkout@v4
+        with:
+          repository: chaungoclong/php-ext-libxls
+          path: ../php-ext-libxls
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ffi, gd, iconv, zip
+          ini-values: ffi.enable=true
+          tools: composer:v2
+
+      - name: Build and install php-ext-libxls
+        run: |
+          cd ../php-ext-libxls
+          phpize
+          ./configure --enable-libxls
+          make -j"$(getconf _NPROCESSORS_ONLN || echo 2)"
+          sudo make install || make install
+          INI_FILE="$(php -r 'echo php_ini_loaded_file() ?: "";')"
+          if [ -n "$INI_FILE" ] && ! php -m | grep -qi '^libxls$'; then
+            echo "extension=libxls.so" | sudo tee -a "$INI_FILE" >/dev/null || echo "extension=libxls.so" >> "$INI_FILE"
+          fi
+          php -m | grep -qi '^libxls$'
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run tests
+        env:
+          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/../php-ext-libxls/libxls/include
+        run: composer test
+
+      - name: Run examples
+        run: |
+          php examples/01-read-xls-basic.php
+          php examples/02-read-xls-sheets-and-headers.php
+          php examples/03-streaming-memory-benchmark.php
+          php examples/04-delegate-xlsx-csv-write.php
+
+  tests-linux-distros:
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Debian Bookworm (PHP 8.3, glibc)
+            image: php:8.3-cli-bookworm
+            type: debian
+          - label: Debian Bookworm (PHP 8.4, glibc)
+            image: php:8.4-cli-bookworm
+            type: debian
+          - label: Alpine (PHP 8.3, musl)
+            image: php:8.3-cli-alpine
+            type: alpine
+          - label: Alpine (PHP 8.4, musl)
+            image: php:8.4-cli-alpine
+            type: alpine
+
+    container:
+      image: ${{ matrix.image }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout chaungoclong/php-ext-libxls
+        uses: actions/checkout@v4
+        with:
+          repository: chaungoclong/php-ext-libxls
+          path: ../php-ext-libxls
+
+      - name: Install dependencies (Debian)
+        if: matrix.type == 'debian'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends autoconf build-essential libtool pkg-config libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl
+          docker-php-ext-install -j"$(nproc)" ffi gd zip
+          printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
+          curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+      - name: Install dependencies (Alpine)
+        if: matrix.type == 'alpine'
+        run: |
+          apk add --no-cache autoconf build-base libtool pkgconfig libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl linux-headers
+          docker-php-ext-install -j"$(nproc)" ffi gd zip
+          printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
+          curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+      - name: Build and install php-ext-libxls
+        run: |
+          cd ../php-ext-libxls
+          phpize
+          ./configure --enable-libxls
+          make -j"$(nproc)"
+          make install
+          docker-php-ext-enable libxls
+          php -m | grep -qi '^libxls$'
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run tests
+        env:
+          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/../php-ext-libxls/libxls/include
+        run: composer test
+
+      - name: Run examples
+        run: |
+          php examples/01-read-xls-basic.php
+          php examples/02-read-xls-sheets-and-headers.php
+          php examples/03-streaming-memory-benchmark.php
+          php examples/04-delegate-xlsx-csv-write.php

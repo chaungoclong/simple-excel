@@ -1,0 +1,46 @@
+{
+    "name": "chaungoclong/simple-excel",
+    "description": "Extend spatie/simple-excel with streaming .xls (BIFF5/BIFF8) reading powered by libxls and PHP FFI.",
+    "type": "library",
+    "license": "MIT",
+    "homepage": "https://github.com/chaungoclong/simple-excel",
+    "support": {
+        "source": "https://github.com/chaungoclong/simple-excel",
+        "issues": "https://github.com/chaungoclong/simple-excel/issues"
+    },
+    "require": {
+        "php": "^8.3",
+        "ext-ffi": "*",
+        "spatie/simple-excel": "^3.0"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.64",
+        "pestphp/pest": "^2.0|^3.0",
+        "phpoffice/phpspreadsheet": "^2.0|^3.0",
+        "phpstan/phpstan": "^2.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Chaungoclong\\SimpleExcel\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Chaungoclong\\SimpleExcel\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "pest",
+        "analyse": "phpstan analyse --memory-limit=512M",
+        "lint": "php-cs-fixer fix --dry-run --diff",
+        "format": "php-cs-fixer fix"
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        },
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
