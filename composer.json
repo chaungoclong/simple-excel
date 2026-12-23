@@ -11,7 +11,11 @@
     "require": {
         "php": "^8.3",
         "ext-ffi": "*",
+        "ext-libxls": "*",
         "spatie/simple-excel": "^3.0"
+    },
+    "suggest": {
+        "chaungoclong/php-ext-libxls": "Provides the native ext-libxls shared library via PIE (pie install chaungoclong/php-ext-libxls)"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",

@@ -10,27 +10,146 @@ Extend [`spatie/simple-excel`](https://github.com/spatie/simple-excel) v3 with s
 
 - PHP `^8.3`
 - `ext-ffi`
-- `chaungoclong/php-ext-libxls` (installed via PIE into `extension_dir`)
+- `ext-libxls` — provided by [`chaungoclong/php-ext-libxls`](https://github.com/chaungoclong/php-ext-libxls) via [PIE](https://github.com/php/pie)
 
 ## Installation
 
-1. Install the native `libxls` shared library via [PIE](https://github.com/php/pie):
+### How automatic extension installation works (PIE)
+
+Because Composer itself cannot compile C extensions, `chaungoclong/simple-excel` declares `"ext-libxls": "*"` in `composer.json`.
+When using **PIE** (the official PHP Foundation replacement for PECL), running `pie install` in your project root inspects `composer.lock`, detects the missing `ext-libxls` requirement, and automatically installs **`chaungoclong/php-ext-libxls`**:
 
 ```bash
+# In your project directory (after composer install / composer require)
+pie install
+
+# Non-interactive / CI mode
+pie install --no-interaction --select=libxls=chaungoclong/php-ext-libxls
+```
+
+> **Note:** If you haven't installed `ext-libxls` yet when running `composer require`, either install it with `pie install chaungoclong/php-ext-libxls` first, or add `--ignore-platform-req=ext-libxls` to `composer require` and then run `pie install`.
+
+---
+
+### Option 1: Install directly on Host
+
+#### 1.1 Install build prerequisites
+
+**Ubuntu / Debian**
+```bash
+sudo apt-get update
+sudo apt-get install -y php8.4-dev php8.4-ffi build-essential autoconf libtool pkg-config libffi-dev unzip git curl
+```
+*(Replace `8.4` with `8.3` if running PHP 8.3.)*
+
+**Fedora / RHEL**
+```bash
+sudo dnf install -y php-devel php-ffi gcc make autoconf libtool pkgconf-pkg-config libffi-devel unzip git curl
+```
+
+**macOS (Homebrew)**
+```bash
+brew install php autoconf libtool pkg-config
+```
+
+#### 1.2 Install PIE (once per machine)
+
+```bash
+curl -fsSL https://github.com/php/pie/releases/latest/download/pie.phar -o pie.phar
+sudo install -m 0755 pie.phar /usr/local/bin/pie
+rm pie.phar
+```
+
+#### 1.3 Install extension & package
+
+```bash
+# Install the native libxls extension directly
 pie install chaungoclong/php-ext-libxls
-```
 
-Or from a local checkout:
-
-```bash
-pie repository:add path ../php-ext-libxls
+# Or from a local checkout during development
+pie repository:add path /path/to/php-ext-libxls
 pie install chaungoclong/php-ext-libxls:@dev
+
+# Then require this package
+composer require chaungoclong/simple-excel
 ```
 
-2. Install this package via Composer:
+#### 1.4 Verify on Host
 
 ```bash
-composer require chaungoclong/simple-excel
+php -m | grep -i libxls
+php --ri libxls
+php -m | grep -i ffi
+```
+
+---
+
+### Option 2: Install inside Docker (Production & Dev)
+
+PIE publishes an official binary-only image (`ghcr.io/php/pie:bin`). Using BuildKit's `--mount=type=bind` keeps the final image slim without leaving `pie` or build tools behind.
+
+#### 2.1 Debian-based PHP image (`php:8.4-fpm-bookworm` / `php:8.4-cli-bookworm`)
+
+```dockerfile
+FROM php:8.4-fpm-bookworm
+
+# Install FFI + chaungoclong/php-ext-libxls via PIE
+RUN --mount=type=bind,from=ghcr.io/php/pie:bin,source=/pie,target=/usr/local/bin/pie \
+    set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        autoconf \
+        build-essential \
+        libtool \
+        pkg-config \
+        libffi-dev \
+        libzip-dev \
+        git \
+        unzip; \
+    docker-php-ext-install -j"$(nproc)" ffi zip; \
+    pie install --no-interaction chaungoclong/php-ext-libxls; \
+    apt-get purge -y --auto-remove autoconf build-essential libtool pkg-config; \
+    rm -rf /var/lib/apt/lists/*
+
+# Enable FFI in production via OPcache preload (recommended for PHP-FPM)
+RUN printf "ffi.enable=preload\nopcache.enable=1\nopcache.preload=/var/www/html/vendor/chaungoclong/simple-excel/resources/preload.php\n" \
+    > /usr/local/etc/php/conf.d/zz-libxls-ffi.ini
+```
+
+*(For CLI-only containers, replace `ffi.enable=preload` with `ffi.enable=true`.)*
+
+#### 2.2 Alpine-based PHP image (`php:8.4-fpm-alpine` / `php:8.4-cli-alpine`)
+
+```dockerfile
+FROM php:8.4-fpm-alpine
+
+# Runtime library for libffi stays; build tools are removed afterwards
+RUN --mount=type=bind,from=ghcr.io/php/pie:bin,source=/pie,target=/usr/local/bin/pie \
+    set -eux; \
+    apk add --no-cache libffi libzip; \
+    apk add --no-cache --virtual .build-deps \
+        autoconf \
+        build-base \
+        libtool \
+        pkgconfig \
+        libffi-dev \
+        libzip-dev \
+        linux-headers \
+        git \
+        unzip; \
+    docker-php-ext-install -j"$(nproc)" ffi zip; \
+    pie install --no-interaction chaungoclong/php-ext-libxls; \
+    apk del .build-deps
+
+RUN printf "ffi.enable=preload\nopcache.enable=1\nopcache.preload=/var/www/html/vendor/chaungoclong/simple-excel/resources/preload.php\n" \
+    > /usr/local/etc/php/conf.d/zz-libxls-ffi.ini
+```
+
+#### 2.3 Verify inside Docker
+
+```bash
+docker compose run --rm app php -m | grep -iE 'ffi|libxls'
+docker compose run --rm app php --ri libxls
 ```
 
 ## Usage
