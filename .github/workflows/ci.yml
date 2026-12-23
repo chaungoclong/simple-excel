@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: chaungoclong/php-ext-libxls
-          path: ../php-ext-libxls
+          path: .ci/php-ext-libxls
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -56,7 +56,7 @@ jobs:
 
       - name: Build and install php-ext-libxls
         run: |
-          cd ../php-ext-libxls
+          cd .ci/php-ext-libxls
           phpize
           ./configure --enable-libxls
           make -j"$(getconf _NPROCESSORS_ONLN || echo 2)"
@@ -67,12 +67,16 @@ jobs:
           fi
           php -m | grep -qi '^libxls$'
 
+      - name: Allow openspout 4.x advisory on PHP 8.3 (openspout 5 requires PHP 8.4+)
+        if: matrix.php == '8.3'
+        run: composer config --no-interaction --json audit.ignore '["PKSA-fzw3-cjhk-3239"]'
+
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
       - name: Run tests
         env:
-          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/../php-ext-libxls/libxls/include
+          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/.ci/php-ext-libxls/libxls/include
         run: composer test
 
       - name: Run examples
@@ -92,15 +96,19 @@ jobs:
           - label: Debian Bookworm (PHP 8.3, glibc)
             image: php:8.3-cli-bookworm
             type: debian
+            php: '8.3'
           - label: Debian Bookworm (PHP 8.4, glibc)
             image: php:8.4-cli-bookworm
             type: debian
+            php: '8.4'
           - label: Alpine (PHP 8.3, musl)
             image: php:8.3-cli-alpine
             type: alpine
+            php: '8.3'
           - label: Alpine (PHP 8.4, musl)
             image: php:8.4-cli-alpine
             type: alpine
+            php: '8.4'
 
     container:
       image: ${{ matrix.image }}
@@ -112,7 +120,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: chaungoclong/php-ext-libxls
-          path: ../php-ext-libxls
+          path: .ci/php-ext-libxls
 
       - name: Install dependencies (Debian)
         if: matrix.type == 'debian'
@@ -133,7 +141,7 @@ jobs:
 
       - name: Build and install php-ext-libxls
         run: |
-          cd ../php-ext-libxls
+          cd .ci/php-ext-libxls
           phpize
           ./configure --enable-libxls
           make -j"$(nproc)"
@@ -141,12 +149,16 @@ jobs:
           docker-php-ext-enable libxls
           php -m | grep -qi '^libxls$'
 
+      - name: Allow openspout 4.x advisory on PHP 8.3 (openspout 5 requires PHP 8.4+)
+        if: matrix.php == '8.3'
+        run: composer config --no-interaction --json audit.ignore '["PKSA-fzw3-cjhk-3239"]'
+
       - name: Install Composer dependencies
         run: composer install --no-interaction --prefer-dist
 
       - name: Run tests
         env:
-          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/../php-ext-libxls/libxls/include
+          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/.ci/php-ext-libxls/libxls/include
         run: composer test
 
       - name: Run examples
