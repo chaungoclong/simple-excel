@@ -76,3 +76,33 @@ it('throws clear exceptions for missing files, invalid files, and missing sheets
     expect(fn() => iterator_to_array($reader->readRows(XlsFixtureGenerator::path('multi_sheet.xls'), 'Missing')))
         ->toThrow(XlsReadException::class);
 });
+
+it('allows runtime loading on CLI when ffi.enable=preload', function () {
+    $autoload = dirname(__DIR__) . '/vendor/autoload.php';
+    $fixture = XlsFixtureGenerator::path('basic.xls');
+    $script = sprintf(
+        'require %s; $rows = iterator_to_array((new \Chaungoclong\SimpleExcel\Readers\XlsFfiReader())->readRows(%s)); echo $rows[1][0];',
+        var_export($autoload, true),
+        var_export($fixture, true),
+    );
+
+    $cmd = sprintf('%s -d ffi.enable=preload -r %s 2>&1', escapeshellarg(PHP_BINARY), escapeshellarg($script));
+    exec($cmd, $output, $exitCode);
+
+    expect($exitCode)->toBe(0, implode("\n", $output))
+        ->and(implode("\n", $output))->toBe('Nguyễn Văn An');
+});
+
+it('throws FfiNotEnabledException when ffi.enable=false', function () {
+    $autoload = dirname(__DIR__) . '/vendor/autoload.php';
+    $script = sprintf(
+        'require %s; try { (new \Chaungoclong\SimpleExcel\Readers\XlsFfiReader())->getLibraryVersion(); exit(1); } catch (\Chaungoclong\SimpleExcel\Exceptions\FfiNotEnabledException $e) { echo $e->getMessage(); exit(0); }',
+        var_export($autoload, true),
+    );
+
+    $cmd = sprintf('%s -d ffi.enable=false -r %s 2>&1', escapeshellarg(PHP_BINARY), escapeshellarg($script));
+    exec($cmd, $output, $exitCode);
+
+    expect($exitCode)->toBe(0, implode("\n", $output))
+        ->and(implode("\n", $output))->toContain('ffi.enable=');
+});
