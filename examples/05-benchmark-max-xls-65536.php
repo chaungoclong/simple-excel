@@ -12,6 +12,7 @@ $dataRows = 65535; // BIFF8 hard limit: 65,536 total rows (1 header + 65,535 dat
 $defaultPath = exampleTempDir() . '/max_65536.xls';
 
 if (($argv[1] ?? null) === '--generate-only') {
+    requirePhpSpreadsheet();
     ini_set('memory_limit', '1G');
     $genStart = hrtime(true);
 

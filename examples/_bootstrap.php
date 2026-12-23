@@ -2,7 +2,24 @@
 
 declare(strict_types=1);
 
-require dirname(__DIR__) . '/vendor/autoload.php';
+$autoloadCandidates = [
+    dirname(__DIR__) . '/vendor/autoload.php',
+    dirname(__DIR__, 3) . '/autoload.php',
+];
+
+$autoloadLoaded = false;
+foreach ($autoloadCandidates as $autoloadFile) {
+    if (is_file($autoloadFile)) {
+        require $autoloadFile;
+        $autoloadLoaded = true;
+        break;
+    }
+}
+
+if (! $autoloadLoaded) {
+    fwrite(STDERR, "Could not locate Composer autoload.php. Run `composer install` first.\n");
+    exit(1);
+}
 
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -19,12 +36,27 @@ function exampleTempDir(): string
     return $dir;
 }
 
+function requirePhpSpreadsheet(): void
+{
+    if (! class_exists(Spreadsheet::class)) {
+        fwrite(
+            STDERR,
+            "Sample .xls generation requires phpoffice/phpspreadsheet (dev dependency).\n"
+            . "Pass an existing .xls file path as the first argument, or install it with:\n"
+            . "  composer require --dev phpoffice/phpspreadsheet\n",
+        );
+        exit(1);
+    }
+}
+
 function exampleBasicXlsPath(): string
 {
     $path = exampleTempDir() . '/basic.xls';
     if (is_file($path)) {
         return $path;
     }
+
+    requirePhpSpreadsheet();
 
     $spreadsheet = new Spreadsheet();
     $sheet = $spreadsheet->getActiveSheet();
@@ -65,6 +97,8 @@ function exampleMultiSheetXlsPath(): string
         return $path;
     }
 
+    requirePhpSpreadsheet();
+
     $spreadsheet = new Spreadsheet();
 
     $users = $spreadsheet->getActiveSheet();
@@ -102,6 +136,8 @@ function exampleLargeXlsPath(int $rowCount = 5000): string
     if (is_file($path)) {
         return $path;
     }
+
+    requirePhpSpreadsheet();
 
     $spreadsheet = new Spreadsheet();
     $sheet = $spreadsheet->getActiveSheet();

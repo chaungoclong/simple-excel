@@ -188,8 +188,9 @@ class XlsFfiReader
             }
         }
 
-        $ffiEnable = (string) ini_get('ffi.enable');
-        if ($ffiEnable === '' || $ffiEnable === '0' || strtolower($ffiEnable) === 'false' || strtolower($ffiEnable) === 'preload') {
+        $ffiEnable = strtolower((string) ini_get('ffi.enable'));
+        $isCli = in_array(PHP_SAPI, ['cli', 'phpdbg'], true);
+        if ($ffiEnable === '' || $ffiEnable === '0' || $ffiEnable === 'false' || ($ffiEnable === 'preload' && ! $isCli)) {
             throw FfiNotEnabledException::disabledByIni($ffiEnable === '' ? 'false' : $ffiEnable);
         }
 
