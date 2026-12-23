@@ -9,18 +9,18 @@
         "issues": "https://github.com/chaungoclong/simple-excel/issues"
     },
     "require": {
-        "php": "^8.3",
+        "php": "^8.4",
         "ext-ffi": "*",
         "ext-libxls": "*",
-        "spatie/simple-excel": "^3.0"
+        "spatie/simple-excel": "^3.11"
     },
     "suggest": {
         "chaungoclong/php-ext-libxls": "Provides the native ext-libxls shared library via PIE (pie install chaungoclong/php-ext-libxls)"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",
-        "pestphp/pest": "^2.0|^3.0",
-        "phpoffice/phpspreadsheet": "^2.0|^3.0",
+        "pestphp/pest": "^3.0",
+        "phpoffice/phpspreadsheet": "^3.0",
         "phpstan/phpstan": "^2.0"
     },
     "autoload": {

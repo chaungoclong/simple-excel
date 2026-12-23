@@ -35,10 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        php: ['8.3', '8.4']
-        exclude:
-          - os: macos-latest
-            php: '8.4'
+        php: ['8.4']
 
     steps:
       - uses: actions/checkout@v4
@@ -70,10 +67,6 @@ jobs:
           fi
           php -m | grep -qi '^libxls$'
 
-      - name: Allow openspout 4.x advisory on PHP 8.3 (openspout 5 requires PHP 8.4+)
-        if: matrix.php == '8.3'
-        run: composer config --no-interaction --json audit.ignore '["PKSA-fzw3-cjhk-3239"]'
-
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
@@ -96,22 +89,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Debian Bookworm (PHP 8.3, glibc)
-            image: php:8.3-cli-bookworm
-            type: debian
-            php: '8.3'
           - label: Debian Bookworm (PHP 8.4, glibc)
             image: php:8.4-cli-bookworm
             type: debian
-            php: '8.4'
-          - label: Alpine (PHP 8.3, musl)
-            image: php:8.3-cli-alpine
-            type: alpine
-            php: '8.3'
           - label: Alpine (PHP 8.4, musl)
             image: php:8.4-cli-alpine
             type: alpine
-            php: '8.4'
 
     container:
       image: ${{ matrix.image }}
@@ -151,10 +134,6 @@ jobs:
           make install
           docker-php-ext-enable libxls
           php -m | grep -qi '^libxls$'
-
-      - name: Allow openspout 4.x advisory on PHP 8.3 (openspout 5 requires PHP 8.4+)
-        if: matrix.php == '8.3'
-        run: composer config --no-interaction --json audit.ignore '["PKSA-fzw3-cjhk-3239"]'
 
       - name: Install Composer dependencies
         run: composer install --no-interaction --prefer-dist

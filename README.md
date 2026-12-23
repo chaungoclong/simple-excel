@@ -8,7 +8,7 @@ Extend [`spatie/simple-excel`](https://github.com/spatie/simple-excel) v3 with s
 
 ## Requirements
 
-- PHP `^8.3`
+- PHP `^8.4`
 - `ext-ffi`
 - `ext-libxls` — provided by [`chaungoclong/php-ext-libxls`](https://github.com/chaungoclong/php-ext-libxls) via [PIE](https://github.com/php/pie)
 
@@ -40,7 +40,6 @@ pie install --no-interaction --select=libxls=chaungoclong/php-ext-libxls
 sudo apt-get update
 sudo apt-get install -y php8.4-dev php8.4-ffi build-essential autoconf libtool pkg-config libffi-dev unzip git curl
 ```
-*(Replace `8.4` with `8.3` if running PHP 8.3.)*
 
 **Fedora / RHEL**
 ```bash
@@ -227,12 +226,12 @@ composer test      # Pest test suite (incl. C vs FFI ABI layout verification)
 
 | OS / Distro | Libc / Toolchain | PHP Versions | CI / Local Status |
 | --- | --- | --- | --- |
-| Debian Bookworm | glibc + gcc | 8.3, 8.4 | Docker + GitHub CI |
-| Ubuntu Latest | glibc + gcc | 8.3, 8.4 | GitHub CI (+ PIE install) |
-| Alpine Linux | musl + gcc | 8.3, 8.4 | Docker + GitHub CI |
-| Fedora 41 | glibc + gcc | system PHP | `php-ext-libxls` GitHub CI |
-| macOS | clang + `-liconv` / `xlocale.h` | 8.3, 8.4 | GitHub CI |
-| Windows x64 | MSVC (`config.w32`, `php_libxls.dll`) | 8.3, 8.4 | FFI + loader ready |
+| Debian Bookworm | glibc + gcc | 8.4+ | Docker + GitHub CI |
+| Ubuntu Latest | glibc + gcc | 8.4+ | GitHub CI (+ PIE install) |
+| Alpine Linux | musl + gcc | 8.4+ | Docker + GitHub CI |
+| Fedora 41 | glibc + gcc | 8.4+ | `php-ext-libxls` GitHub CI |
+| macOS | clang + `-liconv` / `xlocale.h` | 8.4+ | GitHub CI |
+| Windows x64 | MSVC (`config.w32`, `php_libxls.dll`) | 8.4+ | FFI + loader ready |
 
 ## PHP-FPM / Web Configuration (`ffi.enable`)
 
@@ -258,7 +257,7 @@ ffi.enable=true
 Run from the workspace root containing both `php-ext-libxls/` and `simple-excel/`:
 
 ```bash
-# Build both Debian Bookworm and Alpine musl images (override PHP_VERSION=8.3 if needed)
+# Build both Debian Bookworm and Alpine musl images
 docker compose build
 
 # Debian Bookworm (PHP 8.4)
@@ -269,5 +268,3 @@ docker compose run --rm app composer test
 # Alpine Linux (musl, PHP 8.4)
 docker compose run --rm alpine composer test
 ```
-
-> **Note (PHP 8.3):** `spatie/simple-excel` v3.11+ supports `openspout/openspout` ^4.30 (PHP 8.3) or ^5.0 (PHP 8.4+). On PHP 8.3, Composer's audit check may flag `openspout` 4.x depending on active advisories; PHP 8.4 uses `openspout` ^5.x cleanly.
