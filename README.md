@@ -207,7 +207,12 @@ php examples/01-read-xls-basic.php
 php examples/02-read-xls-sheets-and-headers.php
 php examples/03-streaming-memory-benchmark.php
 php examples/04-delegate-xlsx-csv-write.php
+php examples/05-benchmark-max-xls-65536.php              # Max BIFF8 .xls (65,536 rows)
+php examples/06-benchmark-1m-rows.php                    # 1,000,000 rows (.csv default)
+php examples/06-benchmark-1m-rows.php --format=xlsx      # 1,000,000 rows (.xlsx)
 ```
+
+> **Note:** The binary `.xls` (BIFF8) specification uses a 16-bit row index, so a single `.xls` worksheet cannot exceed **65,536 rows** (1 header + 65,535 data rows). Use `.csv` or `.xlsx` for 1M-row benchmarks.
 
 ## Quality & Testing
 
