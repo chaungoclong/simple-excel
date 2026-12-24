@@ -3,18 +3,21 @@
 declare(strict_types=1);
 
 use Chaungoclong\SimpleExcel\Exceptions\XlsReadException;
-use Chaungoclong\SimpleExcel\Readers\XlsFfiReader;
+use Chaungoclong\SimpleExcel\Ffi\RustLibrary;
+use Chaungoclong\SimpleExcel\SimpleExcelReader;
 use Chaungoclong\SimpleExcel\Tests\Support\XlsFixtureGenerator;
 
-it('loads libxls 1.6.4 from extension_dir without override', function () {
-    $reader = new XlsFfiReader();
+it('loads libsimple_excel from system library path without override', function () {
+    $lib = new RustLibrary();
 
-    expect($reader->getLibraryVersion())->toBe('1.6.4');
+    expect($lib->version())->toBe('2.0.0');
 });
 
-it('reads Vietnamese UTF-8, ints, floats, booleans, dates, blanks, and formulas', function () {
-    $reader = new XlsFfiReader();
-    $rows = iterator_to_array($reader->readRows(XlsFixtureGenerator::path('basic.xls')));
+it('reads Vietnamese UTF-8, ints, floats, booleans, dates, blanks, and formulas from .xls', function () {
+    $rows = SimpleExcelReader::create(XlsFixtureGenerator::path('basic.xls'))
+        ->noHeaderRow()
+        ->getRows()
+        ->all();
 
     expect($rows)->toHaveCount(4);
     expect($rows[0])->toBe(['Full Name', 'Age', 'Score', 'Active', 'Created At', 'Note', 'Double Age']);
@@ -41,20 +44,22 @@ it('reads Vietnamese UTF-8, ints, floats, booleans, dates, blanks, and formulas'
         ->and($rows[3][6])->toBeTrue();
 });
 
-it('reads sheet names and selects sheets by 0-based index or name', function () {
-    $reader = new XlsFfiReader();
+it('reads sheet names and selects sheets by 1-based index or name', function () {
     $path = XlsFixtureGenerator::path('multi_sheet.xls');
+    $reader = SimpleExcelReader::create($path);
 
-    expect($reader->getSheetNames($path))->toBe(['Users', 'Orders', 'Báo cáo']);
+    expect($reader->getSheetNames())->toBe(['Users', 'Orders', 'Báo cáo'])
+        ->and($reader->hasSheet('Orders'))->toBeTrue()
+        ->and($reader->hasSheet('Missing'))->toBeFalse();
 
-    $orders = iterator_to_array($reader->readRows($path, 1));
+    $orders = $reader->fromSheet(2)->noHeaderRow()->getRows()->all();
     expect($orders)->toBe([
         ['Order ID', 'Total'],
         ['ORD-01', 150000],
         ['ORD-02', 250000],
     ]);
 
-    $report = iterator_to_array($reader->readRows($path, 'Báo cáo'));
+    $report = SimpleExcelReader::create($path)->fromSheetName('Báo cáo')->noHeaderRow()->getRows()->all();
     expect($report)->toBe([
         ['Metric', 'Value'],
         ['Doanh thu', 400000],
@@ -62,18 +67,16 @@ it('reads sheet names and selects sheets by 0-based index or name', function () 
 });
 
 it('throws clear exceptions for missing files, invalid files, and missing sheets', function () {
-    $reader = new XlsFfiReader();
-
-    expect(fn() => iterator_to_array($reader->readRows('/nonexistent/file.xls')))
+    expect(fn() => SimpleExcelReader::create('/nonexistent/file.xls')->getRows()->all())
         ->toThrow(XlsReadException::class);
 
-    expect(fn() => iterator_to_array($reader->readRows(XlsFixtureGenerator::path('sample.csv'))))
+    expect(fn() => SimpleExcelReader::create(XlsFixtureGenerator::path('sample.csv'), 'xls')->getRows()->all())
         ->toThrow(XlsReadException::class);
 
-    expect(fn() => iterator_to_array($reader->readRows(XlsFixtureGenerator::path('multi_sheet.xls'), 99)))
+    expect(fn() => SimpleExcelReader::create(XlsFixtureGenerator::path('multi_sheet.xls'))->fromSheet(99)->getRows()->all())
         ->toThrow(XlsReadException::class);
 
-    expect(fn() => iterator_to_array($reader->readRows(XlsFixtureGenerator::path('multi_sheet.xls'), 'Missing')))
+    expect(fn() => SimpleExcelReader::create(XlsFixtureGenerator::path('multi_sheet.xls'))->fromSheetName('Missing')->getRows()->all())
         ->toThrow(XlsReadException::class);
 });
 
@@ -81,7 +84,7 @@ it('allows runtime loading on CLI when ffi.enable=preload', function () {
     $autoload = dirname(__DIR__) . '/vendor/autoload.php';
     $fixture = XlsFixtureGenerator::path('basic.xls');
     $script = sprintf(
-        'require %s; $rows = iterator_to_array((new \Chaungoclong\SimpleExcel\Readers\XlsFfiReader())->readRows(%s)); echo $rows[1][0];',
+        'require %s; $rows = \Chaungoclong\SimpleExcel\SimpleExcelReader::create(%s)->noHeaderRow()->getRows()->all(); echo $rows[1][0];',
         var_export($autoload, true),
         var_export($fixture, true),
     );
@@ -96,7 +99,7 @@ it('allows runtime loading on CLI when ffi.enable=preload', function () {
 it('throws FfiNotEnabledException when ffi.enable=false', function () {
     $autoload = dirname(__DIR__) . '/vendor/autoload.php';
     $script = sprintf(
-        'require %s; try { (new \Chaungoclong\SimpleExcel\Readers\XlsFfiReader())->getLibraryVersion(); exit(1); } catch (\Chaungoclong\SimpleExcel\Exceptions\FfiNotEnabledException $e) { echo $e->getMessage(); exit(0); }',
+        'require %s; try { (new \Chaungoclong\SimpleExcel\Ffi\RustLibrary())->version(); exit(1); } catch (\Chaungoclong\SimpleExcel\Exceptions\FfiNotEnabledException $e) { echo $e->getMessage(); exit(0); }',
         var_export($autoload, true),
     );
 

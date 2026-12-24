@@ -20,7 +20,7 @@ jobs:
           tools: composer:v2
 
       - name: Install dependencies
-        run: composer install --no-interaction --prefer-dist --ignore-platform-req=ext-libxls
+        run: composer install --no-interaction --prefer-dist
 
       - name: Lint (PER-CS2.0)
         run: composer lint
@@ -28,52 +28,141 @@ jobs:
       - name: Static analysis (PHPStan Level 9)
         run: composer analyse
 
-  tests-native:
-    name: ${{ matrix.os }} (PHP ${{ matrix.php }})
-    runs-on: ${{ matrix.os }}
+  rust-quality:
+    name: Rust Quality (rustfmt & clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting (rustfmt)
+        working-directory: native
+        run: cargo fmt --all -- --check
+
+      - name: Lint (clippy)
+        working-directory: native
+        run: cargo clippy --all-targets -- -D warnings
+
+  build-linux-gnu:
+    name: Build Linux GNU (glibc >= 2.17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - run: cargo install --locked cargo-zigbuild
+
+      - name: Build cdylib targeting glibc 2.17
+        working-directory: native
+        run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17
+
+      - name: Verify max GLIBC <= 2.17
+        run: |
+          SO="native/target/x86_64-unknown-linux-gnu/release/libsimple_excel.so"
+          MAX_GLIBC=$(objdump -T "$SO" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -uV | tail -n1 || true)
+          echo "Max GLIBC version required: ${MAX_GLIBC:-none}"
+          if [ -n "$MAX_GLIBC" ]; then
+            HIGHEST=$(printf "2.17\n%s\n" "$MAX_GLIBC" | sort -V | tail -n1)
+            if [ "$HIGHEST" != "2.17" ]; then
+              echo "::error::Binary requires GLIBC_${MAX_GLIBC} (> 2.17)"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libsimple_excel-gnu
+          path: native/target/x86_64-unknown-linux-gnu/release/libsimple_excel.so
+
+  build-linux-musl:
+    name: Build Linux musl (Alpine)
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1-alpine
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: apk add --no-cache musl-dev
+
+      - name: Build dynamically linked musl cdylib
+        working-directory: native
+        env:
+          RUSTFLAGS: '-C target-feature=-crt-static'
+        run: cargo build --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libsimple_excel-musl
+          path: native/target/release/libsimple_excel.so
+
+  tests-linux-distros:
+    name: ${{ matrix.label }}
+    needs: [build-linux-gnu, build-linux-musl]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        php: ['8.4']
+        include:
+          - label: Debian Bullseye (PHP 8.4, glibc 2.31)
+            image: php:8.4-cli-bullseye
+            type: debian
+            artifact: libsimple_excel-gnu
+          - label: Debian Bookworm (PHP 8.4, glibc 2.36)
+            image: php:8.4-cli-bookworm
+            type: debian
+            artifact: libsimple_excel-gnu
+          - label: Alpine (PHP 8.4, musl)
+            image: php:8.4-cli-alpine
+            type: alpine
+            artifact: libsimple_excel-musl
+
+    container:
+      image: ${{ matrix.image }}
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout chaungoclong/php-ext-libxls
-        uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          repository: chaungoclong/php-ext-libxls
-          path: .ci/php-ext-libxls
+          name: ${{ matrix.artifact }}
+          path: /usr/local/lib
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          extensions: ffi, gd, iconv, zip
-          ini-values: ffi.enable=true
-          tools: composer:v2
-
-      - name: Build and install php-ext-libxls
+      - name: Install dependencies (Debian)
+        if: matrix.type == 'debian'
         run: |
-          cd .ci/php-ext-libxls
-          phpize
-          ./configure --enable-libxls
-          make -j"$(getconf _NPROCESSORS_ONLN || echo 2)"
-          sudo make install || make install
-          INI_FILE="$(php -r 'echo php_ini_loaded_file() ?: "";')"
-          if [ -n "$INI_FILE" ] && ! php -m | grep -qi '^libxls$'; then
-            echo "extension=libxls.so" | sudo tee -a "$INI_FILE" >/dev/null || echo "extension=libxls.so" >> "$INI_FILE"
-          fi
-          php -m | grep -qi '^libxls$'
+          apt-get update
+          apt-get install -y --no-install-recommends libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl
+          docker-php-ext-install -j"$(nproc)" ffi gd zip
+          printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
+          ldconfig
+          curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
 
-      - name: Install dependencies
+      - name: Install dependencies (Alpine)
+        if: matrix.type == 'alpine'
+        run: |
+          apk add --no-cache libgcc libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl
+          docker-php-ext-install -j"$(nproc)" ffi gd zip
+          printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
+          curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+      - name: Install Composer dependencies
         run: composer install --no-interaction --prefer-dist
 
       - name: Run tests
-        env:
-          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/.ci/php-ext-libxls/libxls/include
         run: composer test
+
+      - name: Verify installer target detection
+        run: php bin/simple-excel-install --print-target
 
       - name: Run examples
         run: |
@@ -82,65 +171,30 @@ jobs:
           php examples/03-streaming-memory-benchmark.php
           php examples/04-delegate-xlsx-csv-write.php
 
-  tests-linux-distros:
-    name: ${{ matrix.label }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Debian Bookworm (PHP 8.4, glibc)
-            image: php:8.4-cli-bookworm
-            type: debian
-          - label: Alpine (PHP 8.4, musl)
-            image: php:8.4-cli-alpine
-            type: alpine
-
-    container:
-      image: ${{ matrix.image }}
-
+  tests-macos:
+    name: macOS arm64 (PHP 8.4)
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout chaungoclong/php-ext-libxls
-        uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
         with:
-          repository: chaungoclong/php-ext-libxls
-          path: .ci/php-ext-libxls
+          php-version: '8.4'
+          extensions: ffi, gd, iconv, zip
+          ini-values: ffi.enable=true
+          tools: composer:v2
 
-      - name: Install dependencies (Debian)
-        if: matrix.type == 'debian'
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends autoconf build-essential libtool pkg-config libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl
-          docker-php-ext-install -j"$(nproc)" ffi gd zip
-          printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
-          curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+      - name: Build Rust cdylib
+        working-directory: native
+        run: cargo build --release
 
-      - name: Install dependencies (Alpine)
-        if: matrix.type == 'alpine'
-        run: |
-          apk add --no-cache autoconf build-base libtool pkgconfig libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl linux-headers
-          docker-php-ext-install -j"$(nproc)" ffi gd zip
-          printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
-          curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
-
-      - name: Build and install php-ext-libxls
-        run: |
-          cd .ci/php-ext-libxls
-          phpize
-          ./configure --enable-libxls
-          make -j"$(nproc)"
-          make install
-          docker-php-ext-enable libxls
-          php -m | grep -qi '^libxls$'
-
-      - name: Install Composer dependencies
+      - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
 
       - name: Run tests
-        env:
-          LIBXLS_INCLUDE_DIR: ${{ github.workspace }}/.ci/php-ext-libxls/libxls/include
         run: composer test
 
       - name: Run examples

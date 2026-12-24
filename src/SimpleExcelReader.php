@@ -5,20 +5,19 @@ declare(strict_types=1);
 namespace Chaungoclong\SimpleExcel;
 
 use Chaungoclong\SimpleExcel\Exceptions\XlsReadException;
-use Chaungoclong\SimpleExcel\Readers\XlsFfiReader;
-use DateTimeInterface;
+use Chaungoclong\SimpleExcel\Ffi\RustLibrary;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Str;
-use Spatie\SimpleExcel\SimpleExcelReader as SpatieSimpleExcelReader;
 use Stringable;
 
 class SimpleExcelReader
 {
     private const OLE2_MAGIC = "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+    private const DATE_TAG_KEY = '__se_dt';
 
-    private ?SpatieSimpleExcelReader $spatieReader = null;
-
-    private ?XlsFfiReader $xlsReader = null;
+    private RustLibrary $rust;
 
     private bool $isXls;
 
@@ -44,7 +43,16 @@ class SimpleExcelReader
     /** @var list<string>|null */
     private ?array $processedHeaders = null;
 
-    private int|string $sheet = 0;
+    /** @var list<string> */
+    private array $selectedColumns = [];
+
+    private int $sheetIndex = 0;
+
+    private ?string $sheetName = null;
+
+    private int $delimiter = 0;
+
+    private int $batchSize = 1000;
 
     private int $skip = 0;
 
@@ -59,16 +67,11 @@ class SimpleExcelReader
 
     final public function __construct(
         private string $path,
-        string $type = '',
+        private string $type = '',
         ?string $libraryPath = null,
     ) {
         $this->isXls = self::detectXls($path, $type);
-
-        if ($this->isXls) {
-            $this->xlsReader = new XlsFfiReader($libraryPath);
-        } else {
-            $this->spatieReader = SpatieSimpleExcelReader::create($path, $type);
-        }
+        $this->rust = new RustLibrary($libraryPath);
     }
 
     public function isXls(): bool
@@ -83,28 +86,51 @@ class SimpleExcelReader
 
     public function fromSheet(int $sheetNumber): static
     {
-        if ($this->isXls) {
-            if ($sheetNumber < 1) {
-                throw new XlsReadException('Sheet number must be greater than or equal to 1.');
-            }
-
-            $this->sheet = $sheetNumber - 1;
-            $this->resetHeaderCache();
-        } else {
-            $this->requireSpatieReader()->fromSheet($sheetNumber);
+        if ($sheetNumber < 1) {
+            throw new XlsReadException('Sheet number must be greater than or equal to 1.');
         }
+
+        $this->sheetIndex = $sheetNumber - 1;
+        $this->sheetName = null;
+        $this->resetHeaderCache();
 
         return $this;
     }
 
     public function fromSheetName(string $sheetName): static
     {
-        if ($this->isXls) {
-            $this->sheet = $sheetName;
-            $this->resetHeaderCache();
-        } else {
-            $this->requireSpatieReader()->fromSheetName($sheetName);
+        $this->sheetName = $sheetName;
+        $this->resetHeaderCache();
+
+        return $this;
+    }
+
+    public function useDelimiter(string $delimiter): static
+    {
+        if ($delimiter === '') {
+            throw new XlsReadException('Delimiter must not be empty.');
         }
+
+        $this->delimiter = ord($delimiter[0]);
+
+        return $this;
+    }
+
+    /**
+     * Restrict columns returned by the Rust engine to minimize memory and JSON decoding overhead.
+     *
+     * @param array<int, string> $columns
+     */
+    public function selectColumns(array $columns): static
+    {
+        $this->selectedColumns = array_values($columns);
+
+        return $this;
+    }
+
+    public function batchSize(int $batchSize): static
+    {
+        $this->batchSize = max(1, $batchSize);
 
         return $this;
     }
@@ -114,34 +140,19 @@ class SimpleExcelReader
      */
     public function getSheetNames(): array
     {
-        if ($this->isXls) {
-            return $this->requireXlsReader()->getSheetNames($this->path);
-        }
+        $this->assertFileReadable();
 
-        $names = [];
-        foreach ($this->requireSpatieReader()->getSheetNames() as $name) {
-            $names[] = is_scalar($name) || $name instanceof Stringable ? (string) $name : '';
-        }
-
-        return $names;
+        return $this->rust->getSheetNames($this->path, $this->type);
     }
 
     public function hasSheet(string $sheetName): bool
     {
-        if ($this->isXls) {
-            return $sheetName !== '' && in_array($sheetName, $this->requireXlsReader()->getSheetNames($this->path), true);
-        }
-
-        return $this->requireSpatieReader()->hasSheet($sheetName);
+        return $sheetName !== '' && in_array($sheetName, $this->getSheetNames(), true);
     }
 
     public function noHeaderRow(): static
     {
-        if ($this->isXls) {
-            $this->processHeader = false;
-        } else {
-            $this->requireSpatieReader()->noHeaderRow();
-        }
+        $this->processHeader = false;
 
         return $this;
     }
@@ -151,83 +162,55 @@ class SimpleExcelReader
      */
     public function useHeaders(array $headers): static
     {
-        if ($this->isXls) {
-            $this->customHeaders = array_values($headers);
-            $this->processHeader = true;
-            $this->processedHeaders = null;
-        } else {
-            $this->requireSpatieReader()->useHeaders($headers);
-        }
+        $this->customHeaders = array_values($headers);
+        $this->processHeader = true;
+        $this->processedHeaders = null;
 
         return $this;
     }
 
     public function headersToSnakeCase(): static
     {
-        if ($this->isXls) {
-            $this->headersToSnakeCase = true;
-            $this->processedHeaders = null;
-        } else {
-            $this->requireSpatieReader()->headersToSnakeCase();
-        }
+        $this->headersToSnakeCase = true;
+        $this->processedHeaders = null;
 
         return $this;
     }
 
     public function trimHeaderRow(string $characters = " \n\r\t\v\x00"): static
     {
-        if ($this->isXls) {
-            $this->trimHeaderValues = true;
-            $this->trimHeaderCharacters = $characters;
-            $this->processedHeaders = null;
-        } else {
-            $this->requireSpatieReader()->trimHeaderRow($characters);
-        }
+        $this->trimHeaderValues = true;
+        $this->trimHeaderCharacters = $characters;
+        $this->processedHeaders = null;
 
         return $this;
     }
 
     public function formatHeadersUsing(callable $callback): static
     {
-        if ($this->isXls) {
-            $this->formatHeadersUsing = $callback;
-            $this->processedHeaders = null;
-        } else {
-            $this->requireSpatieReader()->formatHeadersUsing($callback);
-        }
+        $this->formatHeadersUsing = $callback;
+        $this->processedHeaders = null;
 
         return $this;
     }
 
     public function preserveDateTimeFormatting(): static
     {
-        if ($this->isXls) {
-            $this->preserveDateTimeFormatting = true;
-        } else {
-            $this->requireSpatieReader()->preserveDateTimeFormatting();
-        }
+        $this->preserveDateTimeFormatting = true;
 
         return $this;
     }
 
     public function skip(int $count): static
     {
-        if ($this->isXls) {
-            $this->skip = max(0, $count);
-        } else {
-            $this->requireSpatieReader()->skip($count);
-        }
+        $this->skip = max(0, $count);
 
         return $this;
     }
 
     public function take(int $count): static
     {
-        if ($this->isXls) {
-            $this->limit = max(0, $count);
-        } else {
-            $this->requireSpatieReader()->take($count);
-        }
+        $this->limit = max(0, $count);
 
         return $this;
     }
@@ -237,10 +220,6 @@ class SimpleExcelReader
      */
     public function getOriginalHeaders(): ?array
     {
-        if (! $this->isXls) {
-            return $this->normalizeSpatieHeaders($this->requireSpatieReader()->getOriginalHeaders());
-        }
-
         if (! $this->processHeader) {
             return null;
         }
@@ -257,10 +236,6 @@ class SimpleExcelReader
      */
     public function getHeaders(): ?array
     {
-        if (! $this->isXls) {
-            return $this->normalizeSpatieHeaders($this->requireSpatieReader()->getHeaders());
-        }
-
         if (! $this->processHeader) {
             return null;
         }
@@ -281,89 +256,81 @@ class SimpleExcelReader
      */
     public function getRows(): LazyCollection
     {
-        if (! $this->isXls) {
-            /** @var LazyCollection<int, array<array-key, mixed>> */
-            return $this->requireSpatieReader()->getRows();
-        }
-
         /** @var LazyCollection<int, array<array-key, mixed>> */
         return LazyCollection::make(function () {
             if ($this->closed) {
                 return;
             }
 
-            $generator = $this->requireXlsReader()->readRows(
+            $this->assertFileReadable();
+
+            $headersOverride = null;
+            if ($this->processHeader) {
+                $this->loadHeadersFromFirstRow();
+                $headersOverride = $this->customHeaders !== null
+                    ? $this->processHeaderValues($this->customHeaders)
+                    : $this->processedHeaders;
+            }
+
+            $handle = $this->rust->openReader(
                 $this->path,
-                $this->sheet,
+                $this->type,
+                $this->sheetName,
+                $this->sheetIndex,
+                $this->batchSize,
+                $this->delimiter,
+                $this->processHeader,
+                $headersOverride,
+                $this->selectedColumns,
                 $this->preserveDateTimeFormatting,
             );
 
-            $headers = null;
             $skipped = 0;
             $yielded = 0;
-            $isFirstRow = true;
+            $utc = new DateTimeZone('UTC');
 
-            foreach ($generator as $rawRow) {
-                if ($this->isClosed()) {
-                    return;
+            try {
+                while (true) {
+                    $batchResult = $this->rust->nextBatch($handle);
+                    if ($batchResult === null) {
+                        return;
+                    }
+
+                    /** @var list<array<array-key, mixed>> $batch */
+                    $batch = json_decode($batchResult['json'], true, 512, JSON_THROW_ON_ERROR);
+                    $hasDates = $batchResult['hasDates'];
+
+                    foreach ($batch as $row) {
+                        if ($this->skip > 0 && $skipped < $this->skip) {
+                            $skipped++;
+                            continue;
+                        }
+
+                        if ($hasDates) {
+                            $row = $this->hydrateDates($row, $utc);
+                        }
+
+                        yield $row;
+
+                        if ($this->isClosed()) {
+                            return;
+                        }
+
+                        $yielded++;
+                        if ($this->limit > 0 && $yielded >= $this->limit) {
+                            return;
+                        }
+                    }
                 }
-
-                if ($isFirstRow && $this->processHeader) {
-                    $isFirstRow = false;
-                    $this->originalHeaders = $this->normalizeHeaderStrings($rawRow);
-
-                    $sourceHeaders = $this->customHeaders ?? $this->originalHeaders;
-                    $headers = $this->processHeaderValues($sourceHeaders);
-                    $this->processedHeaders = $headers;
-                    continue;
-                }
-
-                $isFirstRow = false;
-
-                if ($this->skip > 0 && $skipped < $this->skip) {
-                    $skipped++;
-                    continue;
-                }
-
-                if ($this->processHeader && $headers !== null) {
-                    yield $this->combineRowWithHeaders($headers, $rawRow);
-                } else {
-                    yield $rawRow;
-                }
-
-                $yielded++;
-                if ($this->limit > 0 && $yielded >= $this->limit) {
-                    return;
-                }
+            } finally {
+                $this->rust->closeReader($handle);
             }
         });
     }
 
     public function close(): void
     {
-        if ($this->isXls) {
-            $this->closed = true;
-        } else {
-            $this->requireSpatieReader()->close();
-        }
-    }
-
-    /**
-     * @param array<int, mixed> $arguments
-     */
-    public function __call(string $name, array $arguments): mixed
-    {
-        if ($this->spatieReader !== null) {
-            $result = $this->spatieReader->{$name}(...$arguments);
-
-            return $result === $this->spatieReader ? $this : $result;
-        }
-
-        throw new XlsReadException(sprintf(
-            'Method %s::%s() is not supported for .xls files.',
-            static::class,
-            $name,
-        ));
+        $this->closed = true;
     }
 
     public static function detectXls(string $path, string $type = ''): bool
@@ -377,7 +344,7 @@ class SimpleExcelReader
             return true;
         }
 
-        if (in_array($extension, ['xlsx', 'csv', 'ods', 'tsv'], true)) {
+        if (in_array($extension, ['xlsx', 'xlsm', 'xlsb', 'csv', 'ods', 'tsv'], true)) {
             return false;
         }
 
@@ -408,73 +375,32 @@ class SimpleExcelReader
         return $this->closed;
     }
 
-    private function requireXlsReader(): XlsFfiReader
+    private function assertFileReadable(): void
     {
-        if ($this->xlsReader === null) {
-            throw new XlsReadException('Internal error: XLS reader is not initialized.');
+        if (! is_file($this->path) || ! is_readable($this->path)) {
+            throw new XlsReadException(sprintf('File "%s" does not exist or is not readable.', $this->path));
         }
-
-        return $this->xlsReader;
-    }
-
-    private function requireSpatieReader(): SpatieSimpleExcelReader
-    {
-        if ($this->spatieReader === null) {
-            throw new XlsReadException('Internal error: underlying Spatie reader is not initialized.');
-        }
-
-        return $this->spatieReader;
     }
 
     private function loadHeadersFromFirstRow(): void
     {
-        $generator = $this->requireXlsReader()->readRows(
-            $this->path,
-            $this->sheet,
-            $this->preserveDateTimeFormatting,
-        );
-
-        foreach ($generator as $rawRow) {
-            $this->originalHeaders = $this->normalizeHeaderStrings($rawRow);
-            $this->processedHeaders = $this->processHeaderValues($this->originalHeaders);
-
+        if ($this->originalHeaders !== null && $this->processedHeaders !== null) {
             return;
         }
 
-        $this->originalHeaders = [];
-        $this->processedHeaders = [];
-    }
+        $this->assertFileReadable();
+        $firstRow = $this->rust->getFirstRow(
+            $this->path,
+            $this->type,
+            $this->sheetName,
+            $this->sheetIndex,
+            $this->delimiter,
+            $this->preserveDateTimeFormatting,
+        );
 
-    /**
-     * @param array<array-key, mixed>|null $headers
-     * @return list<string>|null
-     */
-    private function normalizeSpatieHeaders(?array $headers): ?array
-    {
-        if ($headers === null) {
-            return null;
-        }
-
-        return $this->normalizeHeaderStrings(array_values($headers));
-    }
-
-    /**
-     * @param list<mixed> $row
-     * @return list<string>
-     */
-    private function normalizeHeaderStrings(array $row): array
-    {
-        return array_map(static function (mixed $value): string {
-            if ($value instanceof DateTimeInterface) {
-                return $value->format('Y-m-d H:i:s');
-            }
-
-            if (is_scalar($value) || $value instanceof Stringable) {
-                return (string) $value;
-            }
-
-            return '';
-        }, $row);
+        $this->originalHeaders = $firstRow;
+        $source = $this->customHeaders ?? $firstRow;
+        $this->processedHeaders = $this->processHeaderValues($source);
     }
 
     /**
@@ -502,22 +428,20 @@ class SimpleExcelReader
     }
 
     /**
-     * @param list<string> $headers
-     * @param list<mixed> $row
-     * @return array<string, mixed>
+     * @param array<array-key, mixed> $row
+     * @return array<array-key, mixed>
      */
-    private function combineRowWithHeaders(array $headers, array $row): array
+    private function hydrateDates(array $row, DateTimeZone $utc): array
     {
-        $headerCount = count($headers);
-        $rowCount = count($row);
-
-        if ($rowCount < $headerCount) {
-            $row = array_pad($row, $headerCount, '');
-        } elseif ($rowCount > $headerCount) {
-            $row = array_slice($row, 0, $headerCount);
+        foreach ($row as $key => $value) {
+            if (is_array($value) && isset($value[self::DATE_TAG_KEY]) && is_string($value[self::DATE_TAG_KEY])) {
+                $dateStr = $value[self::DATE_TAG_KEY];
+                $dt = DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $dateStr, $utc);
+                $row[$key] = $dt !== false ? $dt : $dateStr;
+            }
         }
 
-        return array_combine($headers, $row);
+        return $row;
     }
 
     private function resetHeaderCache(): void

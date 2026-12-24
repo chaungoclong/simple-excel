@@ -1,6 +1,6 @@
 {
     "name": "chaungoclong/simple-excel",
-    "description": "Extend spatie/simple-excel with streaming .xls (BIFF5/BIFF8) reading powered by libxls and PHP FFI.",
+    "description": "High-performance streaming Excel & CSV reader/writer powered by Rust (calamine, rust_xlsxwriter, csv) and PHP FFI.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/chaungoclong/simple-excel",
@@ -11,11 +11,7 @@
     "require": {
         "php": "^8.4",
         "ext-ffi": "*",
-        "ext-libxls": "*",
-        "spatie/simple-excel": "^3.11"
-    },
-    "suggest": {
-        "chaungoclong/php-ext-libxls": "Provides the native ext-libxls shared library via PIE (pie install chaungoclong/php-ext-libxls)"
+        "illuminate/support": "^11.0 || ^12.0"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",
@@ -33,11 +29,16 @@
             "Chaungoclong\\SimpleExcel\\Tests\\": "tests/"
         }
     },
+    "bin": [
+        "bin/simple-excel-install"
+    ],
     "scripts": {
         "test": "pest",
         "analyse": "phpstan analyse --memory-limit=512M",
         "lint": "php-cs-fixer fix --dry-run --diff",
-        "format": "php-cs-fixer fix"
+        "format": "php-cs-fixer fix",
+        "lint:rust": "cargo fmt --manifest-path native/Cargo.toml -- --check && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings",
+        "format:rust": "cargo fmt --manifest-path native/Cargo.toml"
     },
     "config": {
         "allow-plugins": {

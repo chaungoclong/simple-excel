@@ -11,4 +11,4 @@ declare(strict_types=1);
  *   opcache.preload=/path/to/vendor/chaungoclong/simple-excel/resources/preload.php
  *   opcache.preload_user=www-data
  */
-FFI::load(__DIR__ . '/xls_ffi_preload.h');
+FFI::load(__DIR__ . '/simple_excel_ffi_preload.h');

@@ -1,270 +1,148 @@
 # chaungoclong/simple-excel
 
-Extend [`spatie/simple-excel`](https://github.com/spatie/simple-excel) v3 with streaming **`.xls` (BIFF5/BIFF8)** reading powered by [`libxls`](https://github.com/libxls/libxls) v1.6.4 and **PHP FFI** — without forking or replacing `spatie/simple-excel`.
+High-performance streaming Excel & CSV reader/writer for PHP 8.4+, powered by a unified Rust `cdylib` (`calamine`, `rust_xlsxwriter`, `csv`) called via PHP FFI.
 
-- **`.xls` (Read)**: Streamed row-by-row via `XlsFfiReader` (`Generator` -> `Illuminate\Support\LazyCollection`).
-- **`.xlsx`, `.csv`, `.ods` (Read)**: Delegated directly to `Spatie\SimpleExcel\SimpleExcelReader`.
-- **Write**: Delegated directly to `Spatie\SimpleExcel\SimpleExcelWriter`.
+- **Formats supported (Read):** `.xlsx`, `.xlsm`, `.xls` (BIFF5/BIFF8), `.xlsb`, `.ods`, `.csv`, `.tsv`
+- **Formats supported (Write):** `.xlsx` (multi-sheet), `.csv`, `.tsv` (with optional UTF-8 BOM)
+- **Zero PHP spreadsheet dependencies** — no `spatie/simple-excel` or `openspout` required.
+- **Pipelined streaming:** Rust parses and serializes batches on a background thread while PHP decodes & processes the previous batch.
+- **Column projection:** optional `selectColumns([...])` skips unused columns directly in Rust for minimal RAM usage.
 
-## Requirements
+## Supported Platforms & Distros
 
-- PHP `^8.4`
-- `ext-ffi`
-- `ext-libxls` — provided by [`chaungoclong/php-ext-libxls`](https://github.com/chaungoclong/php-ext-libxls) via [PIE](https://github.com/php/pie)
+Prebuilt binaries attached to each GitHub Release work across PHP 8.4+ (NTS/ZTS) without needing a Rust toolchain:
+
+| Platform | Target | Compatibility |
+|---|---|---|
+| Linux `x86_64` (glibc) | `linux-x86_64-gnu` | Built against **glibc 2.17** (Debian 9–13, Ubuntu 16.04–24.04, RHEL/Rocky/Alma 7–9, Amazon Linux 2/2023, Fedora, Arch) |
+| Linux `aarch64` (glibc) | `linux-aarch64-gnu` | Built against **glibc 2.17** |
+| Linux `x86_64` (musl) | `linux-x86_64-musl` | Alpine Linux (dynamically linked musl `cdylib`) |
+| Linux `aarch64` (musl) | `linux-aarch64-musl` | Alpine Linux arm64 (dynamically linked musl `cdylib`) |
+| macOS Apple Silicon | `darwin-arm64` | macOS 11+ |
+| macOS Intel | `darwin-x86_64` | macOS 10.15+ |
+| Windows `x86_64` | `windows-x86_64` | Windows x64 MSVC |
 
 ## Installation
 
-### How automatic extension installation works (PIE)
-
-Because Composer itself cannot compile C extensions, `chaungoclong/simple-excel` declares `"ext-libxls": "*"` in `composer.json`.
-When using **PIE** (the official PHP Foundation replacement for PECL), running `pie install` in your project root inspects `composer.lock`, detects the missing `ext-libxls` requirement, and automatically installs **`chaungoclong/php-ext-libxls`**:
+### 1. Native (Linux / macOS / Windows)
 
 ```bash
-# In your project directory (after composer install / composer require)
-pie install
-
-# Non-interactive / CI mode
-pie install --no-interaction --select=libxls=chaungoclong/php-ext-libxls
-```
-
-> **Note:** If you haven't installed `ext-libxls` yet when running `composer require`, either install it with `pie install chaungoclong/php-ext-libxls` first, or add `--ignore-platform-req=ext-libxls` to `composer require` and then run `pie install`.
-
----
-
-### Option 1: Install directly on Host
-
-#### 1.1 Install build prerequisites
-
-**Ubuntu / Debian**
-```bash
-sudo apt-get update
-sudo apt-get install -y php8.4-dev php8.4-ffi build-essential autoconf libtool pkg-config libffi-dev unzip git curl
-```
-
-**Fedora / RHEL**
-```bash
-sudo dnf install -y php-devel php-ffi gcc make autoconf libtool pkgconf-pkg-config libffi-devel unzip git curl
-```
-
-**macOS (Homebrew)**
-```bash
-brew install php autoconf libtool pkg-config
-```
-
-#### 1.2 Install PIE (once per machine)
-
-```bash
-curl -fsSL https://github.com/php/pie/releases/latest/download/pie.phar -o pie.phar
-sudo install -m 0755 pie.phar /usr/local/bin/pie
-rm pie.phar
-```
-
-#### 1.3 Install extension & package
-
-```bash
-# Install the native libxls extension directly
-pie install chaungoclong/php-ext-libxls
-
-# Or from a local checkout during development
-pie repository:add path /path/to/php-ext-libxls
-pie install chaungoclong/php-ext-libxls:@dev
-
-# Then require this package
 composer require chaungoclong/simple-excel
+vendor/bin/simple-excel-install
 ```
 
-#### 1.4 Verify on Host
+`simple-excel-install` automatically detects your OS, CPU architecture, and Linux libc (`glibc` vs `musl`), downloads the matching binary from GitHub Releases, verifies its SHA256 checksum, and installs it into `vendor/chaungoclong/simple-excel/native/lib/`.
 
-```bash
-php -m | grep -i libxls
-php --ri libxls
-php -m | grep -i ffi
-```
+Useful flags:
+- `--version=v2.0.0` — install a specific release tag
+- `--global` — install into `/usr/local/lib/` (and run `ldconfig` on Linux)
+- `--dir=/custom/path` — install into a custom directory
+- `--from-source` — compile `native/` locally with `cargo build --release`
+- `--print-target` — display detected target triple & asset filename
 
----
+### 2. Docker (Prebuilt Binary — Fast Build)
 
-### Option 2: Install inside Docker (Production & Dev)
-
-PIE publishes an official binary-only image (`ghcr.io/php/pie:bin`). Using BuildKit's `--mount=type=bind` keeps the final image slim without leaving `pie` or build tools behind.
-
-#### 2.1 Debian-based PHP image (`php:8.4-fpm-bookworm` / `php:8.4-cli-bookworm`)
-
+**Debian / Ubuntu (`php:8.4-fpm-bookworm` or `cli`):**
 ```dockerfile
 FROM php:8.4-fpm-bookworm
 
-# Install FFI + chaungoclong/php-ext-libxls via PIE
-RUN --mount=type=bind,from=ghcr.io/php/pie:bin,source=/pie,target=/usr/local/bin/pie \
-    set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        autoconf \
-        build-essential \
-        libtool \
-        pkg-config \
-        libffi-dev \
-        libzip-dev \
-        git \
-        unzip; \
-    docker-php-ext-install -j"$(nproc)" ffi zip; \
-    pie install --no-interaction chaungoclong/php-ext-libxls; \
-    apt-get purge -y --auto-remove autoconf build-essential libtool pkg-config; \
-    rm -rf /var/lib/apt/lists/*
-
-# Enable FFI in production via OPcache preload (recommended for PHP-FPM)
-RUN printf "ffi.enable=preload\nopcache.enable=1\nopcache.preload=/var/www/html/vendor/chaungoclong/simple-excel/resources/preload.php\n" \
-    > /usr/local/etc/php/conf.d/zz-libxls-ffi.ini
+RUN apt-get update && apt-get install -y --no-install-recommends libffi-dev curl \
+    && docker-php-ext-install ffi \
+    && curl -fsSL https://github.com/chaungoclong/simple-excel/releases/download/v2.0.0/libsimple_excel-linux-x86_64-gnu.so \
+       -o /usr/local/lib/libsimple_excel.so \
+    && ldconfig \
+    && rm -rf /var/lib/apt/lists/*
 ```
 
-*(For CLI-only containers, replace `ffi.enable=preload` with `ffi.enable=true`.)*
-
-#### 2.2 Alpine-based PHP image (`php:8.4-fpm-alpine` / `php:8.4-cli-alpine`)
-
+**Alpine (`php:8.4-fpm-alpine` or `cli`):**
 ```dockerfile
 FROM php:8.4-fpm-alpine
 
-# Runtime library for libffi stays; build tools are removed afterwards
-RUN --mount=type=bind,from=ghcr.io/php/pie:bin,source=/pie,target=/usr/local/bin/pie \
-    set -eux; \
-    apk add --no-cache libffi libzip; \
-    apk add --no-cache --virtual .build-deps \
-        autoconf \
-        build-base \
-        libtool \
-        pkgconfig \
-        libffi-dev \
-        libzip-dev \
-        linux-headers \
-        git \
-        unzip; \
-    docker-php-ext-install -j"$(nproc)" ffi zip; \
-    pie install --no-interaction chaungoclong/php-ext-libxls; \
-    apk del .build-deps
-
-RUN printf "ffi.enable=preload\nopcache.enable=1\nopcache.preload=/var/www/html/vendor/chaungoclong/simple-excel/resources/preload.php\n" \
-    > /usr/local/etc/php/conf.d/zz-libxls-ffi.ini
+RUN apk add --no-cache libgcc libffi-dev curl \
+    && docker-php-ext-install ffi \
+    && curl -fsSL https://github.com/chaungoclong/simple-excel/releases/download/v2.0.0/libsimple_excel-linux-x86_64-musl.so \
+       -o /usr/local/lib/libsimple_excel.so
 ```
 
-#### 2.3 Verify inside Docker
+### 3. Docker (Multi-Stage Build from Source)
 
-```bash
-docker compose run --rm app php -m | grep -iE 'ffi|libxls'
-docker compose run --rm app php --ri libxls
-```
+See [`../Dockerfile`](../Dockerfile) (Debian Bookworm) and [`../Dockerfile.alpine`](../Dockerfile.alpine) (Alpine musl).
+Note: when building the `cdylib` on Alpine (`musl`), `RUSTFLAGS="-C target-feature=-crt-static"` is required so `libsimple_excel.so` can be dynamically loaded via `dlopen`.
+
+## PHP FFI Configuration (`ffi.enable`)
+
+- **CLI:** works out of the box when `ext-ffi` is enabled (`ffi.enable=preload` allows runtime loading on CLI).
+- **PHP-FPM / Web (recommended production setup):** use OPcache preloading instead of enabling `ffi.enable=true` globally:
+  ```ini
+  extension=ffi
+  ffi.enable=preload
+  opcache.enable=1
+  opcache.preload=/path/to/vendor/chaungoclong/simple-excel/resources/preload.php
+  opcache.preload_user=www-data
+  ```
+
+### Library Lookup Order
+
+`RustLibrary` searches for `libsimple_excel.{so,dylib}` (`simple_excel.dll` on Windows) in this order:
+1. Explicit `$libraryPath` argument or `SIMPLE_EXCEL_LIBRARY_PATH` environment variable
+2. `<php extension_dir>/libsimple_excel.{so,dylib}`
+3. `<package>/native/lib/libsimple_excel.{so,dylib}`
+4. `/usr/local/lib/libsimple_excel.{so,dylib}`
+5. `<package>/native/target/release/libsimple_excel.{so,dylib}`
+6. System dynamic linker search path
 
 ## Usage
 
+### Reading (`.xlsx`, `.xls`, `.xlsb`, `.ods`, `.csv`, `.tsv`)
+
 ```php
 use Chaungoclong\SimpleExcel\SimpleExcelReader;
+
+// Stream all rows as an Illuminate LazyCollection
+$rows = SimpleExcelReader::create('data.xlsx')
+    ->getRows();
+
+// Project only needed columns in Rust for minimum RAM usage
+SimpleExcelReader::create('data.xlsx')
+    ->selectColumns(['グロス', '進行フェーズ', '大エリア'])
+    ->batchSize(1000)
+    ->getRows()
+    ->chunk(1000)
+    ->each(function ($batch): void {
+        foreach ($batch as $row) {
+            // ...
+        }
+    });
+
+// Read .xls with Vietnamese UTF-8, sheet selection, and header transforms
+$rows = SimpleExcelReader::create('report.xls')
+    ->fromSheetName('Báo cáo')
+    ->headersToSnakeCase()
+    ->skip(1)
+    ->take(100)
+    ->getRows()
+    ->all();
+```
+
+### Writing (`.xlsx`, `.csv`, `.tsv`)
+
+```php
 use Chaungoclong\SimpleExcel\SimpleExcelWriter;
 
-// Stream .xls with LazyCollection (UTF-8 Vietnamese, numbers, dates, formulas)
-$rows = SimpleExcelReader::create('/path/to/file.xls')
-    ->fromSheet(1) // 1-based, same as spatie/simple-excel
-    ->headersToSnakeCase()
-    ->skip(0)
-    ->take(100)
-    ->getRows();
-
-foreach ($rows as $row) {
-    // ...
-}
-
-// Select sheet by name
-SimpleExcelReader::create('/path/to/multi_sheet.xls')
-    ->fromSheetName('Báo cáo')
-    ->getRows();
-
-// No header row
-SimpleExcelReader::create('/path/to/raw.xls')
-    ->noHeaderRow()
-    ->getRows();
-
-// .xlsx / .csv / .ods automatically delegate to spatie/simple-excel
-SimpleExcelReader::create('/path/to/file.xlsx')->getRows();
-
-// Writing delegates to spatie/simple-excel
-SimpleExcelWriter::create('/path/to/out.xlsx')
-    ->addRow(['name' => 'An', 'score' => 95])
+SimpleExcelWriter::create('output.xlsx')
+    ->nameCurrentSheet('Scores')
+    ->addRow(['name' => 'Nguyễn Văn An', 'score' => 95])
+    ->addRow(['name' => 'Trần Thị Bình', 'score' => 88])
+    ->addNewSheetAndMakeItCurrent('Summary')
+    ->addRow(['metric' => 'total', 'value' => 183])
     ->close();
 ```
 
-### Library Resolution Order
-
-`XlsFfiReader` resolves `libxls` in the following order:
-
-1. OPcache-preloaded FFI scope `libxls` (when no explicit override is set).
-2. Explicit `$libraryPath` argument or `LIBXLS_LIBRARY_PATH` environment variable.
-3. `extension_dir/php_libxls.dll` (Windows) and `extension_dir/libxls.{so|dll|dylib}` (PIE default).
-4. System library fallback (`php_libxls.dll`, `libxlsreader.*`, `libxls.*`).
-
-## Examples
-
-Runnable examples live in [`examples/`](examples/) and automatically generate sample `.xls` files in `sys_get_temp_dir()` when no path argument is supplied:
+## Development & Verification
 
 ```bash
-php examples/01-read-xls-basic.php
-php examples/02-read-xls-sheets-and-headers.php
-php examples/03-streaming-memory-benchmark.php
-php examples/04-delegate-xlsx-csv-write.php
-php examples/05-benchmark-max-xls-65536.php              # Max BIFF8 .xls (65,536 rows)
-php examples/06-benchmark-1m-rows.php                    # 1,000,000 rows (.csv default)
-php examples/06-benchmark-1m-rows.php --format=xlsx      # 1,000,000 rows (.xlsx)
-```
-
-> **Note:** The binary `.xls` (BIFF8) specification uses a 16-bit row index, so a single `.xls` worksheet cannot exceed **65,536 rows** (1 header + 65,535 data rows). Use `.csv` or `.xlsx` for 1M-row benchmarks.
-
-## Quality & Testing
-
-```bash
-composer lint      # PER Coding Style 2.0 check (php-cs-fixer --dry-run)
-composer format    # Auto-fix formatting to PER Coding Style 2.0
-composer analyse   # PHPStan Level 9 static analysis
-composer test      # Pest test suite (incl. C vs FFI ABI layout verification)
-```
-
-## Multi-OS & Distro Support
-
-| OS / Distro | Libc / Toolchain | PHP Versions | CI / Local Status |
-| --- | --- | --- | --- |
-| Debian Bookworm | glibc + gcc | 8.4+ | Docker + GitHub CI |
-| Ubuntu Latest | glibc + gcc | 8.4+ | GitHub CI (+ PIE install) |
-| Alpine Linux | musl + gcc | 8.4+ | Docker + GitHub CI |
-| Fedora 41 | glibc + gcc | 8.4+ | `php-ext-libxls` GitHub CI |
-| macOS | clang + `-liconv` / `xlocale.h` | 8.4+ | GitHub CI |
-| Windows x64 | MSVC (`config.w32`, `php_libxls.dll`) | 8.4+ | FFI + loader ready |
-
-## PHP-FPM / Web Configuration (`ffi.enable`)
-
-On CLI, `ffi.enable=true` works out of the box. On PHP-FPM/Web, PHP defaults to `ffi.enable=preload`.
-
-### Option A: OPcache Preload (Recommended for Production)
-
-```ini
-ffi.enable=preload
-opcache.enable=1
-opcache.preload=/path/to/vendor/chaungoclong/simple-excel/resources/preload.php
-opcache.preload_user=www-data
-```
-
-### Option B: Enable FFI Directly
-
-```ini
-ffi.enable=true
-```
-
-## Docker Workspace Development
-
-Run from the workspace root containing both `php-ext-libxls/` and `simple-excel/`:
-
-```bash
-# Build both Debian Bookworm and Alpine musl images
-docker compose build
-
-# Debian Bookworm (PHP 8.4)
-docker compose run --rm app composer lint
-docker compose run --rm app composer analyse
-docker compose run --rm app composer test
-
-# Alpine Linux (musl, PHP 8.4)
-docker compose run --rm alpine composer test
+composer test      # Pest test suite
+composer analyse   # PHPStan level 9
+composer lint      # PHP-CS-Fixer (PER-CS2.0)
+composer format    # Auto-fix code style
 ```

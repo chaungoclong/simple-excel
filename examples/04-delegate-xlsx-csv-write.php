@@ -21,10 +21,10 @@ SimpleExcelWriter::create($csvPath)
     ->addRow(['name' => 'Trần Thị Bình', 'city' => 'TP. Hồ Chí Minh'])
     ->close();
 
-echo "=== Read back .xlsx (delegated to spatie/simple-excel) ===\n";
+echo "=== Read back .xlsx (via Rust FFI) ===\n";
 $xlsxRows = SimpleExcelReader::create($xlsxPath)->getRows()->all();
 echo json_encode($xlsxRows, JSON_UNESCAPED_UNICODE) . "\n\n";
 
-echo "=== Read back .csv (delegated to spatie/simple-excel) ===\n";
+echo "=== Read back .csv (via Rust FFI) ===\n";
 $csvRows = SimpleExcelReader::create($csvPath)->getRows()->all();
 echo json_encode($csvRows, JSON_UNESCAPED_UNICODE) . "\n";

@@ -1,0 +1,276 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+const REPO_SLUG = 'chaungoclong/simple-excel';
+const DEFAULT_VERSION = 'v2.0.0';
+
+/**
+ * @return array{target: string, asset: string, localName: string}
+ */
+function detectTarget(): array
+{
+    $osFamily = PHP_OS_FAMILY;
+    $rawArch = strtolower(php_uname('m'));
+
+    $arch = match ($rawArch) {
+        'x86_64', 'amd64' => 'x86_64',
+        'aarch64', 'arm64' => 'aarch64',
+        default => throw new RuntimeException("Unsupported CPU architecture: {$rawArch}"),
+    };
+
+    if ($osFamily === 'Linux') {
+        $libc = detectLinuxLibc();
+        $target = "linux-{$arch}-{$libc}";
+
+        return [
+            'target' => $target,
+            'asset' => "libsimple_excel-{$target}.so",
+            'localName' => 'libsimple_excel.so',
+        ];
+    }
+
+    if ($osFamily === 'Darwin') {
+        $darwinArch = $arch === 'aarch64' ? 'arm64' : 'x86_64';
+        $target = "darwin-{$darwinArch}";
+
+        return [
+            'target' => $target,
+            'asset' => "libsimple_excel-{$target}.dylib",
+            'localName' => 'libsimple_excel.dylib',
+        ];
+    }
+
+    if ($osFamily === 'Windows') {
+        if ($arch !== 'x86_64') {
+            throw new RuntimeException("Unsupported Windows architecture: {$rawArch}");
+        }
+
+        return [
+            'target' => 'windows-x86_64',
+            'asset' => 'simple_excel-windows-x86_64.dll',
+            'localName' => 'simple_excel.dll',
+        ];
+    }
+
+    throw new RuntimeException("Unsupported OS family: {$osFamily}");
+}
+
+function detectLinuxLibc(): string
+{
+    $muslLoaders = glob('/lib/ld-musl-*.so.1');
+    if (is_array($muslLoaders) && $muslLoaders !== []) {
+        return 'musl';
+    }
+
+    if (function_exists('exec')) {
+        $output = [];
+        @exec('ldd --version 2>&1', $output);
+        $joined = strtolower(implode("\n", $output));
+        if (str_contains($joined, 'musl')) {
+            return 'musl';
+        }
+    }
+
+    return 'gnu';
+}
+
+function fetchUrl(string $url): string
+{
+    $context = stream_context_create([
+        'http' => [
+            'header' => "User-Agent: simple-excel-install/1.0\r\nAccept: */*\r\n",
+            'follow_location' => 1,
+            'timeout' => 60,
+        ],
+    ]);
+
+    $data = @file_get_contents($url, false, $context);
+    if ($data !== false) {
+        return $data;
+    }
+
+    if (function_exists('exec')) {
+        $tmp = tempnam(sys_get_temp_dir(), 'se_dl_');
+        if ($tmp !== false) {
+            try {
+                $cmd = sprintf('curl -fsSL %s -o %s 2>&1', escapeshellarg($url), escapeshellarg($tmp));
+                $out = [];
+                $code = 1;
+                @exec($cmd, $out, $code);
+                if ($code === 0 && is_file($tmp)) {
+                    $content = file_get_contents($tmp);
+                    if ($content !== false) {
+                        return $content;
+                    }
+                }
+            } finally {
+                @unlink($tmp);
+            }
+        }
+    }
+
+    throw new RuntimeException("Failed to download {$url}");
+}
+
+function resolveLatestVersion(): string
+{
+    try {
+        $json = fetchUrl('https://api.github.com/repos/' . REPO_SLUG . '/releases/latest');
+        $decoded = json_decode($json, true);
+        if (is_array($decoded) && isset($decoded['tag_name']) && is_string($decoded['tag_name']) && $decoded['tag_name'] !== '') {
+            return $decoded['tag_name'];
+        }
+    } catch (Throwable) {
+        // Fallback to default version if GitHub API is unreachable or rate-limited.
+    }
+
+    return DEFAULT_VERSION;
+}
+
+function parseExpectedSha256(string $checksums, string $asset): ?string
+{
+    foreach (preg_split('/\R/', $checksums) ?: [] as $line) {
+        $line = trim($line);
+        if ($line === '') {
+            continue;
+        }
+        if (preg_match('/^([0-9a-fA-F]{64})\s+\*?(.+)$/', $line, $m) === 1 && basename(trim($m[2])) === $asset) {
+            return strtolower($m[1]);
+        }
+    }
+
+    return null;
+}
+
+function installFromSource(string $packageDir, string $destPath, string $localName): void
+{
+    $nativeDir = $packageDir . '/native';
+    $manifest = $nativeDir . '/Cargo.toml';
+    if (! is_file($manifest)) {
+        throw new RuntimeException("Cargo manifest not found at {$manifest}");
+    }
+
+    $envPrefix = (PHP_OS_FAMILY === 'Linux' && detectLinuxLibc() === 'musl')
+        ? 'RUSTFLAGS="-C target-feature=-crt-static" '
+        : '';
+
+    $cmd = sprintf('%scargo build --release --manifest-path %s', $envPrefix, escapeshellarg($manifest));
+    echo "Building from source: {$cmd}\n";
+    passthru($cmd, $exitCode);
+    if ($exitCode !== 0) {
+        throw new RuntimeException("cargo build failed with exit code {$exitCode}");
+    }
+
+    $builtPath = $nativeDir . '/target/release/' . $localName;
+    if (! is_file($builtPath)) {
+        throw new RuntimeException("Expected compiled library at {$builtPath}");
+    }
+
+    if (! copy($builtPath, $destPath)) {
+        throw new RuntimeException("Failed to copy {$builtPath} to {$destPath}");
+    }
+}
+
+$packageDir = dirname(__DIR__);
+$version = null;
+$targetDir = $packageDir . '/native/lib';
+$isGlobal = false;
+$fromSource = false;
+$printTarget = false;
+
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--version=')) {
+        $version = substr($arg, strlen('--version='));
+    } elseif (str_starts_with($arg, '--dir=')) {
+        $targetDir = substr($arg, strlen('--dir='));
+    } elseif ($arg === '--global') {
+        $isGlobal = true;
+        $targetDir = '/usr/local/lib';
+    } elseif ($arg === '--from-source') {
+        $fromSource = true;
+    } elseif ($arg === '--print-target') {
+        $printTarget = true;
+    } elseif ($arg === '--help' || $arg === '-h') {
+        echo <<<'HELP'
+Usage: simple-excel-install [options]
+
+Options:
+  --version=<tag>   Release tag to download (default: latest)
+  --dir=<path>      Target directory (default: <package>/native/lib)
+  --global          Install into /usr/local/lib
+  --from-source     Compile native/ with cargo instead of downloading
+  --print-target    Print detected target triple and release asset name
+
+HELP;
+        exit(0);
+    }
+}
+
+$info = detectTarget();
+
+if ($printTarget) {
+    echo "target={$info['target']}\n";
+    echo "asset={$info['asset']}\n";
+    echo "local_name={$info['localName']}\n";
+    exit(0);
+}
+
+if (! is_dir($targetDir) && ! @mkdir($targetDir, 0755, true) && ! is_dir($targetDir)) {
+    fwrite(STDERR, "Failed to create directory: {$targetDir}\n");
+    exit(1);
+}
+
+$destPath = rtrim($targetDir, '/\\') . DIRECTORY_SEPARATOR . $info['localName'];
+
+if ($fromSource) {
+    installFromSource($packageDir, $destPath, $info['localName']);
+} else {
+    $tag = $version ?? resolveLatestVersion();
+    $baseUrl = 'https://github.com/' . REPO_SLUG . '/releases/download/' . rawurlencode($tag);
+    $assetUrl = $baseUrl . '/' . $info['asset'];
+    $sumsUrl = $baseUrl . '/SHA256SUMS.txt';
+
+    echo "Target: {$info['target']}\n";
+    echo "Downloading {$assetUrl}...\n";
+    $binary = fetchUrl($assetUrl);
+
+    echo "Downloading {$sumsUrl}...\n";
+    $checksums = fetchUrl($sumsUrl);
+    $expected = parseExpectedSha256($checksums, $info['asset']);
+    if ($expected === null) {
+        throw new RuntimeException("Checksum for {$info['asset']} not found in SHA256SUMS.txt");
+    }
+
+    $tmpPath = $destPath . '.tmp.' . getmypid();
+    if (file_put_contents($tmpPath, $binary) === false) {
+        throw new RuntimeException("Failed to write temporary file: {$tmpPath}");
+    }
+
+    $actual = hash_file('sha256', $tmpPath);
+    if ($actual === false || ! hash_equals($expected, strtolower($actual))) {
+        @unlink($tmpPath);
+        throw new RuntimeException("SHA256 mismatch for {$info['asset']} (expected {$expected}, got {$actual})");
+    }
+
+    if (PHP_OS_FAMILY !== 'Windows') {
+        @chmod($tmpPath, 0755);
+    }
+
+    if (! @rename($tmpPath, $destPath)) {
+        @unlink($tmpPath);
+        throw new RuntimeException("Failed to move {$tmpPath} to {$destPath}");
+    }
+}
+
+echo "Installed: {$destPath}\n";
+
+if ($isGlobal && PHP_OS_FAMILY === 'Linux' && function_exists('exec')) {
+    @exec('ldconfig 2>&1', $out, $code);
+    if ($code === 0) {
+        echo "Updated dynamic linker cache via ldconfig.\n";
+    } else {
+        echo "Note: Run `sudo ldconfig` if the system cannot locate libsimple_excel.so.\n";
+    }
+}

@@ -5,10 +5,10 @@ parameters:
         - examples
     treatPhpDocTypesAsCertain: true
     ignoreErrors:
-        # PHP's built-in FFI stub cannot statically know C symbols or struct fields loaded from resources/xls_ffi.h.
+        # PHP's built-in FFI stub cannot statically know C symbols or struct fields loaded from resources/simple_excel_ffi.h.
         -
-            message: '#Call to an undefined method FFI::xls_[a-zA-Z0-9_]+\(\)\.#'
-            path: src/Readers/XlsFfiReader.php
+            message: '#Call to an undefined method FFI::se_[a-zA-Z0-9_]+\(\)\.#'
+            path: src/Ffi/RustLibrary.php
         -
             message: '#Access to an undefined property FFI\\CData::\$[a-zA-Z0-9_]+\.#'
-            path: src/Readers/XlsFfiReader.php
+            path: src/Ffi/RustLibrary.php
