@@ -84,19 +84,17 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             asset: libsimple_excel-linux-aarch64-musl.so
-    container:
-      image: rust:1-alpine
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install musl-dev
-        run: apk add --no-cache musl-dev
-
-      - name: Build dynamically linked musl cdylib
-        working-directory: native
-        env:
-          RUSTFLAGS: '-C target-feature=-crt-static'
-        run: cargo build --release
+      - name: Build dynamically linked musl cdylib in Alpine container
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work/native \
+            -e RUSTFLAGS="-C target-feature=-crt-static" \
+            rust:1-alpine \
+            sh -c "apk add --no-cache musl-dev && cargo build --release"
 
       - name: Stage artifact
         run: |
@@ -110,7 +108,7 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.arch }})
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
