@@ -352,9 +352,11 @@ final class RustLibrary
             return [$explicitPath];
         }
 
-        $filename = PHP_OS_FAMILY === 'Windows'
-            ? 'simple_excel.' . PHP_SHLIB_SUFFIX
-            : 'libsimple_excel.' . PHP_SHLIB_SUFFIX;
+        $filename = match (PHP_OS_FAMILY) {
+            'Windows' => 'simple_excel.dll',
+            'Darwin' => 'libsimple_excel.dylib',
+            default => 'libsimple_excel.so',
+        };
 
         $paths = [];
         $extDir = ini_get('extension_dir');
@@ -368,12 +370,6 @@ final class RustLibrary
         }
         $paths[] = dirname(__DIR__, 2) . '/native/target/release/' . $filename;
         $paths[] = $filename;
-
-        if (PHP_OS_FAMILY === 'Darwin') {
-            $paths[] = dirname(__DIR__, 2) . '/native/lib/libsimple_excel.dylib';
-            $paths[] = '/usr/local/lib/libsimple_excel.dylib';
-            $paths[] = 'libsimple_excel.dylib';
-        }
 
         return array_values(array_unique($paths));
     }
