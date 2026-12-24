@@ -139,9 +139,11 @@ jobs:
 
       - name: Install dependencies (Debian)
         if: matrix.type == 'debian'
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl
+          apt-get install -y --no-install-recommends pkg-config libffi-dev libpng-dev libzip-dev libxml2-dev git unzip curl
           docker-php-ext-install -j"$(nproc)" ffi gd zip
           printf "ffi.enable=true\n" > /usr/local/etc/php/conf.d/docker-php-ext-ffi-enable.ini
           ldconfig
