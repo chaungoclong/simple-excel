@@ -113,12 +113,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Debian Bullseye (PHP 8.4, glibc 2.31)
-            image: php:8.4-cli-bullseye
-            type: debian
-            artifact: libsimple_excel-gnu
           - label: Debian Bookworm (PHP 8.4, glibc 2.36)
             image: php:8.4-cli-bookworm
+            type: debian
+            artifact: libsimple_excel-gnu
+          - label: Debian Trixie (PHP 8.4, glibc 2.41)
+            image: php:8.4-cli-trixie
             type: debian
             artifact: libsimple_excel-gnu
           - label: Alpine (PHP 8.4, musl)
