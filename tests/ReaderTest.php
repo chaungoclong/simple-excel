@@ -2,16 +2,18 @@
 
 declare(strict_types=1);
 
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
+use Chaungoclong\SimpleExcel\RowStream;
+use Chaungoclong\SimpleExcel\Support\FileType;
 use Chaungoclong\SimpleExcel\Tests\Support\XlsFixtureGenerator;
-use Illuminate\Support\LazyCollection;
 
-it('streams .xls rows as LazyCollection with header mapping', function () {
-    $reader = SimpleExcelReader::create(XlsFixtureGenerator::path('basic.xls'));
+it('streams .xls rows as RowStream with header mapping', function () {
+    $reader = Reader::create(XlsFixtureGenerator::path('basic.xls'));
     $rows = $reader->getRows();
 
     expect($reader->isXls())->toBeTrue()
-        ->and($rows)->toBeInstanceOf(LazyCollection::class);
+        ->and($reader->getFileType())->toBe(FileType::Xls)
+        ->and($rows)->toBeInstanceOf(RowStream::class);
 
     $data = $rows->all();
     expect($data)->toHaveCount(3)
@@ -28,7 +30,7 @@ it('streams .xls rows as LazyCollection with header mapping', function () {
 });
 
 it('supports headersToSnakeCase, formatHeadersUsing, and useHeaders', function () {
-    $snake = SimpleExcelReader::create(XlsFixtureGenerator::path('basic.xls'))
+    $snake = Reader::create(XlsFixtureGenerator::path('basic.xls'))
         ->headersToSnakeCase();
 
     $first = $snake->getRows()->first();
@@ -36,7 +38,7 @@ it('supports headersToSnakeCase, formatHeadersUsing, and useHeaders', function (
         ->and($first['full_name'])->toBe('Nguyễn Văn An')
         ->and($snake->getHeaders())->toBe(['full_name', 'age', 'score', 'active', 'created_at', 'note', 'double_age']);
 
-    $custom = SimpleExcelReader::create(XlsFixtureGenerator::path('basic.xls'))
+    $custom = Reader::create(XlsFixtureGenerator::path('basic.xls'))
         ->useHeaders(['name', 'age', 'score', 'active', 'date', 'note', 'calc'])
         ->formatHeadersUsing(fn(string $h) => strtoupper($h))
         ->getRows()
@@ -46,7 +48,7 @@ it('supports headersToSnakeCase, formatHeadersUsing, and useHeaders', function (
 });
 
 it('supports noHeaderRow', function () {
-    $reader = SimpleExcelReader::create(XlsFixtureGenerator::path('no_headers.xls'))
+    $reader = Reader::create(XlsFixtureGenerator::path('no_headers.xls'))
         ->noHeaderRow();
 
     expect($reader->getHeaders())->toBeNull()
@@ -61,7 +63,7 @@ it('supports noHeaderRow', function () {
 it('supports 1-based fromSheet and fromSheetName', function () {
     $path = XlsFixtureGenerator::path('multi_sheet.xls');
 
-    $reader = SimpleExcelReader::create($path);
+    $reader = Reader::create($path);
     expect($reader->getSheetNames())->toBe(['Users', 'Orders', 'Báo cáo']);
 
     $sheet2 = $reader->fromSheet(2)->getRows()->all();
@@ -70,16 +72,16 @@ it('supports 1-based fromSheet and fromSheetName', function () {
         ['Order ID' => 'ORD-02', 'Total' => 250000],
     ]);
 
-    $sheet3 = SimpleExcelReader::create($path)->fromSheetName('Báo cáo')->getRows()->all();
+    $sheet3 = Reader::create($path)->fromSheetName('Báo cáo')->getRows()->all();
     expect($sheet3)->toBe([
         ['Metric' => 'Doanh thu', 'Value' => 400000],
     ]);
 });
 
-it('supports skip and take and early stream termination without leaking memory', function () {
+it('supports skip, take, getBatches, and early stream termination without leaking memory', function () {
     $path = XlsFixtureGenerator::path('large.xls');
 
-    $subset = SimpleExcelReader::create($path)
+    $subset = Reader::create($path)
         ->skip(10)
         ->take(3)
         ->getRows()
@@ -89,10 +91,18 @@ it('supports skip and take and early stream termination without leaking memory',
         ->and($subset[0]['ID'])->toBe(11)
         ->and($subset[2]['ID'])->toBe(13);
 
+    $batches = Reader::create($path)
+        ->getBatches(batchSize: 1000)
+        ->all();
+
+    expect($batches)->toHaveCount(5)
+        ->and($batches[0])->toHaveCount(1000)
+        ->and($batches[4][999]['ID'])->toBe(5000);
+
     // Measure memory stability across repeated early stops on a 5,000-row .xls
     $memBefore = memory_get_usage(true);
     for ($i = 0; $i < 10; $i++) {
-        $two = SimpleExcelReader::create($path)->getRows()->take(2)->all();
+        $two = Reader::create($path)->getRows()->take(2)->all();
         expect($two)->toHaveCount(2);
     }
     gc_collect_cycles();
@@ -104,7 +114,7 @@ it('supports skip and take and early stream termination without leaking memory',
     // Verify full 5,000-row streaming read
     $count = 0;
     $lastId = null;
-    SimpleExcelReader::create($path)->getRows()->each(function (array $row) use (&$count, &$lastId): void {
+    Reader::create($path)->getRows()->each(function (array $row) use (&$count, &$lastId): void {
         $count++;
         $lastId = $row['ID'];
     });
@@ -114,7 +124,7 @@ it('supports skip and take and early stream termination without leaking memory',
 });
 
 it('detects extensionless .xls files via OLE2 magic bytes', function () {
-    $reader = SimpleExcelReader::create(XlsFixtureGenerator::path('basic_no_ext'));
+    $reader = Reader::create(XlsFixtureGenerator::path('basic_no_ext'));
 
     expect($reader->isXls())->toBeTrue()
         ->and($reader->getRows()->first()['Full Name'])->toBe('Nguyễn Văn An');

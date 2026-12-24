@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 require __DIR__ . '/_bootstrap.php';
 
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
 
 $file = $argv[1] ?? exampleLargeXlsPath(5000);
 
 echo "=== Streaming 5,000-row .xls: {$file} ===\n";
 
-$subset = SimpleExcelReader::create($file)
+$subset = Reader::create($file)
     ->skip(10)
     ->take(3)
     ->getRows()
@@ -24,7 +24,7 @@ $memBefore = memory_get_usage(true);
 $count = 0;
 $lastId = null;
 
-SimpleExcelReader::create($file)
+Reader::create($file)
     ->getRows()
     ->each(function (array $row) use (&$count, &$lastId): void {
         $count++;

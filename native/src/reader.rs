@@ -1,9 +1,9 @@
 use crate::json::{
-    build_key_prefix, data_ref_to_cell_val, data_ref_to_string, data_to_cell_val, data_to_string,
-    write_cell_val, CellVal,
+    build_empty_slot, build_key_prefix, data_ref_to_string, data_to_string, push_json_str,
+    write_data, write_data_ref,
 };
 use calamine::{open_workbook, open_workbook_auto, Reader, Xls, Xlsx};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
@@ -233,6 +233,7 @@ type BatchMessage = Result<(Vec<u8>, bool), String>;
 
 pub struct SeReader {
     rx: Option<Receiver<BatchMessage>>,
+    recycle_tx: SyncSender<Vec<u8>>,
     worker: Option<JoinHandle<()>>,
     current_buf: Vec<u8>,
     last_error: Option<CString>,
@@ -254,13 +255,14 @@ pub struct ReaderConfig {
 impl SeReader {
     pub fn open(cfg: ReaderConfig) -> Self {
         let (tx, rx) = sync_channel::<BatchMessage>(2);
+        let (recycle_tx, recycle_rx) = sync_channel::<Vec<u8>>(3);
         let worker = thread::spawn(move || {
             let format = detect_format(&cfg.path, cfg.type_hint.as_deref());
             let res = match format {
-                FileFormat::Xlsx => produce_xlsx(&cfg, &tx),
-                FileFormat::Xls => produce_xls(&cfg, &tx),
-                FileFormat::Xlsb | FileFormat::Ods => produce_auto(&cfg, &tx),
-                FileFormat::Csv => produce_csv(&cfg, &tx),
+                FileFormat::Xlsx => produce_xlsx(&cfg, &tx, &recycle_rx),
+                FileFormat::Xls => produce_xls(&cfg, &tx, &recycle_rx),
+                FileFormat::Xlsb | FileFormat::Ods => produce_auto(&cfg, &tx, &recycle_rx),
+                FileFormat::Csv => produce_csv(&cfg, &tx, &recycle_rx),
             };
             if let Err(err) = res {
                 let _ = tx.send(Err(err));
@@ -269,6 +271,7 @@ impl SeReader {
 
         Self {
             rx: Some(rx),
+            recycle_tx,
             worker: Some(worker),
             current_buf: Vec::new(),
             last_error: None,
@@ -277,10 +280,12 @@ impl SeReader {
 
     pub fn from_error(msg: String) -> Self {
         let (tx, rx) = sync_channel(1);
+        let (recycle_tx, _recycle_rx) = sync_channel(1);
         let _ = tx.send(Err(msg));
         drop(tx);
         Self {
             rx: Some(rx),
+            recycle_tx,
             worker: None,
             current_buf: Vec::new(),
             last_error: None,
@@ -296,7 +301,10 @@ impl SeReader {
 
         match rx.recv() {
             Ok(Ok((buf, has_dates))) => {
-                self.current_buf = buf;
+                let old = std::mem::replace(&mut self.current_buf, buf);
+                if old.capacity() > 0 {
+                    let _ = self.recycle_tx.try_send(old);
+                }
                 self.last_error = None;
                 Ok(Some((&self.current_buf, has_dates)))
             }
@@ -333,7 +341,8 @@ impl Drop for SeReader {
 
 struct HeaderPlan {
     key_prefixes: Vec<Vec<u8>>,
-    col_to_slot: HashMap<usize, usize>,
+    empty_slots: Vec<Vec<u8>>,
+    col_to_slot: Vec<Option<usize>>,
     active_cols: Vec<usize>,
     num_slots: usize,
 }
@@ -341,67 +350,45 @@ struct HeaderPlan {
 impl HeaderPlan {
     fn from_headers(headers: &[String], select_set: &HashSet<String>) -> Self {
         let mut key_prefixes = Vec::new();
-        let mut col_to_slot = HashMap::new();
+        let mut empty_slots = Vec::new();
+        let mut col_to_slot = Vec::with_capacity(headers.len());
         let mut active_cols = Vec::new();
         for (col, hdr) in headers.iter().enumerate() {
             if select_set.is_empty() || select_set.contains(hdr) {
                 let slot = key_prefixes.len();
-                key_prefixes.push(build_key_prefix(hdr));
-                col_to_slot.insert(col, slot);
+                let leading_comma = slot > 0;
+                key_prefixes.push(build_key_prefix(hdr, leading_comma));
+                empty_slots.push(build_empty_slot(hdr, leading_comma));
+                col_to_slot.push(Some(slot));
                 active_cols.push(col);
+            } else {
+                col_to_slot.push(None);
             }
         }
         let num_slots = key_prefixes.len();
         Self {
             key_prefixes,
+            empty_slots,
             col_to_slot,
             active_cols,
             num_slots,
         }
     }
+
+    #[inline]
+    fn slot_for_col(&self, col: usize) -> Option<usize> {
+        self.col_to_slot.get(col).copied().flatten()
+    }
 }
 
-fn serialize_object_row(
-    out: &mut Vec<u8>,
-    first_in_batch: bool,
-    plan: &HeaderPlan,
-    slots: &mut [CellVal],
-    has_dates: &mut bool,
-) {
-    if !first_in_batch {
-        out.push(b',');
-    }
-    out.push(b'{');
-    for (i, (prefix, val)) in plan.key_prefixes.iter().zip(slots.iter_mut()).enumerate() {
-        if i > 0 {
-            out.push(b',');
+fn take_batch_buf(recycle_rx: &Receiver<Vec<u8>>, min_cap: usize) -> Vec<u8> {
+    match recycle_rx.try_recv() {
+        Ok(mut buf) => {
+            buf.clear();
+            buf
         }
-        out.extend_from_slice(prefix);
-        write_cell_val(out, val, has_dates);
-        *val = CellVal::Empty;
+        Err(_) => Vec::with_capacity(min_cap),
     }
-    out.push(b'}');
-}
-
-fn serialize_array_row(
-    out: &mut Vec<u8>,
-    first_in_batch: bool,
-    slots: &mut [CellVal],
-    len: usize,
-    has_dates: &mut bool,
-) {
-    if !first_in_batch {
-        out.push(b',');
-    }
-    out.push(b'[');
-    for (i, val) in slots.iter_mut().take(len).enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        write_cell_val(out, val, has_dates);
-        *val = CellVal::Empty;
-    }
-    out.push(b']');
 }
 
 fn flush_batch(
@@ -410,9 +397,12 @@ fn flush_batch(
     has_dates: &mut bool,
     batch_size: usize,
     tx: &SyncSender<BatchMessage>,
+    recycle_rx: &Receiver<Vec<u8>>,
 ) -> bool {
     batch_buf.push(b']');
-    let finished = std::mem::replace(batch_buf, Vec::with_capacity(batch_size * 64));
+    let prev_cap = batch_buf.capacity();
+    let next_buf = take_batch_buf(recycle_rx, prev_cap.max(batch_size * 64));
+    let finished = std::mem::replace(batch_buf, next_buf);
     let dates_flag = *has_dates;
     *has_dates = false;
     *rows_in_batch = 0;
@@ -423,7 +413,18 @@ fn flush_batch(
     true
 }
 
-fn produce_xlsx(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), String> {
+fn finish_object_row(batch_buf: &mut Vec<u8>, plan: &HeaderPlan, next_slot: usize) {
+    for empty_slot in &plan.empty_slots[next_slot..plan.num_slots] {
+        batch_buf.extend_from_slice(empty_slot);
+    }
+    batch_buf.push(b'}');
+}
+
+fn produce_xlsx(
+    cfg: &ReaderConfig,
+    tx: &SyncSender<BatchMessage>,
+    recycle_rx: &Receiver<Vec<u8>>,
+) -> Result<(), String> {
     let mut wb: Xlsx<_> = open_workbook(&cfg.path)
         .map_err(|e| format!("Failed to open xlsx file \"{}\": {e}", cfg.path.display()))?;
     let resolved = resolve_sheet_name(
@@ -444,13 +445,11 @@ fn produce_xlsx(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(),
         None
     };
 
-    let mut obj_slots: Vec<CellVal> = Vec::new();
-    let mut arr_slots: Vec<CellVal> = Vec::new();
-    let mut arr_len: usize = 0;
-    let mut initialized_slots = false;
-
+    let mut initialized_plan = false;
     let mut current_row_idx: Option<u32> = None;
-    let mut batch_buf: Vec<u8> = Vec::with_capacity(cfg.batch_size * 64);
+    let mut next_slot: usize = 0;
+    let mut next_col: usize = 0;
+    let mut batch_buf: Vec<u8> = take_batch_buf(recycle_rx, cfg.batch_size * 64);
     batch_buf.push(b'[');
     let mut rows_in_batch: usize = 0;
     let mut has_dates = false;
@@ -472,37 +471,21 @@ fn produce_xlsx(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(),
             continue;
         }
 
-        if cfg.has_header_row && !initialized_slots {
-            initialized_slots = true;
-            let active_plan = match plan.take() {
-                Some(p) => p,
-                None => HeaderPlan::from_headers(&raw_headers, &cfg.select_columns),
-            };
-            obj_slots = (0..active_plan.num_slots).map(|_| CellVal::Empty).collect();
-            plan = Some(active_plan);
+        if cfg.has_header_row && !initialized_plan {
+            initialized_plan = true;
+            if plan.is_none() {
+                plan = Some(HeaderPlan::from_headers(&raw_headers, &cfg.select_columns));
+            }
         }
 
         if current_row_idx != Some(r) {
             if current_row_idx.is_some() {
                 if cfg.has_header_row {
                     if let Some(ref active_plan) = plan {
-                        serialize_object_row(
-                            &mut batch_buf,
-                            rows_in_batch == 0,
-                            active_plan,
-                            &mut obj_slots,
-                            &mut has_dates,
-                        );
+                        finish_object_row(&mut batch_buf, active_plan, next_slot);
                     }
                 } else {
-                    serialize_array_row(
-                        &mut batch_buf,
-                        rows_in_batch == 0,
-                        &mut arr_slots,
-                        arr_len,
-                        &mut has_dates,
-                    );
-                    arr_len = 0;
+                    batch_buf.push(b']');
                 }
                 rows_in_batch += 1;
                 if rows_in_batch >= cfg.batch_size
@@ -512,51 +495,70 @@ fn produce_xlsx(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(),
                         &mut has_dates,
                         cfg.batch_size,
                         tx,
+                        recycle_rx,
                     )
                 {
                     return Ok(());
                 }
             }
+            if rows_in_batch > 0 {
+                batch_buf.push(b',');
+            }
+            batch_buf.push(if cfg.has_header_row { b'{' } else { b'[' });
+            next_slot = 0;
+            next_col = 0;
             current_row_idx = Some(r);
         }
 
         if cfg.has_header_row {
             if let Some(ref active_plan) = plan {
-                if let Some(&slot) = active_plan.col_to_slot.get(&col) {
-                    obj_slots[slot] = data_ref_to_cell_val(cell.get_value(), cfg.preserve_dates);
+                if let Some(slot) = active_plan.slot_for_col(col) {
+                    if slot >= next_slot {
+                        for empty_slot in &active_plan.empty_slots[next_slot..slot] {
+                            batch_buf.extend_from_slice(empty_slot);
+                        }
+                        batch_buf.extend_from_slice(&active_plan.key_prefixes[slot]);
+                        write_data_ref(
+                            &mut batch_buf,
+                            cell.get_value(),
+                            cfg.preserve_dates,
+                            &mut has_dates,
+                        );
+                        next_slot = slot + 1;
+                    }
                 }
             }
         } else {
-            if arr_slots.len() <= col {
-                arr_slots.resize_with(col + 1, || CellVal::Empty);
+            while next_col < col {
+                if next_col > 0 {
+                    batch_buf.push(b',');
+                }
+                batch_buf.extend_from_slice(b"\"\"");
+                next_col += 1;
             }
-            if col + 1 > arr_len {
-                arr_len = col + 1;
+            if col == next_col {
+                if col > 0 {
+                    batch_buf.push(b',');
+                }
+                write_data_ref(
+                    &mut batch_buf,
+                    cell.get_value(),
+                    cfg.preserve_dates,
+                    &mut has_dates,
+                );
+                next_col = col + 1;
             }
-            arr_slots[col] = data_ref_to_cell_val(cell.get_value(), cfg.preserve_dates);
         }
     }
 
     if current_row_idx.is_some() {
         if cfg.has_header_row {
             if let Some(ref active_plan) = plan {
-                serialize_object_row(
-                    &mut batch_buf,
-                    rows_in_batch == 0,
-                    active_plan,
-                    &mut obj_slots,
-                    &mut has_dates,
-                );
+                finish_object_row(&mut batch_buf, active_plan, next_slot);
                 rows_in_batch += 1;
             }
         } else {
-            serialize_array_row(
-                &mut batch_buf,
-                rows_in_batch == 0,
-                &mut arr_slots,
-                arr_len,
-                &mut has_dates,
-            );
+            batch_buf.push(b']');
             rows_in_batch += 1;
         }
     }
@@ -573,9 +575,10 @@ fn produce_range(
     range: &calamine::Range<calamine::Data>,
     cfg: &ReaderConfig,
     tx: &SyncSender<BatchMessage>,
+    recycle_rx: &Receiver<Vec<u8>>,
 ) -> Result<(), String> {
     let mut rows_iter = range.rows();
-    let mut batch_buf: Vec<u8> = Vec::with_capacity(cfg.batch_size * 64);
+    let mut batch_buf: Vec<u8> = take_batch_buf(recycle_rx, cfg.batch_size * 64);
     batch_buf.push(b'[');
     let mut rows_in_batch: usize = 0;
     let mut has_dates = false;
@@ -595,21 +598,21 @@ fn produce_range(
                 HeaderPlan::from_headers(&raw_headers, &cfg.select_columns)
             }
         };
-        let mut slots: Vec<CellVal> = (0..plan.num_slots).map(|_| CellVal::Empty).collect();
 
         for row in rows_iter {
+            if rows_in_batch > 0 {
+                batch_buf.push(b',');
+            }
+            batch_buf.push(b'{');
             for (slot, &col) in plan.active_cols.iter().enumerate() {
                 if let Some(cell) = row.get(col) {
-                    slots[slot] = data_to_cell_val(cell, cfg.preserve_dates);
+                    batch_buf.extend_from_slice(&plan.key_prefixes[slot]);
+                    write_data(&mut batch_buf, cell, cfg.preserve_dates, &mut has_dates);
+                } else {
+                    batch_buf.extend_from_slice(&plan.empty_slots[slot]);
                 }
             }
-            serialize_object_row(
-                &mut batch_buf,
-                rows_in_batch == 0,
-                &plan,
-                &mut slots,
-                &mut has_dates,
-            );
+            batch_buf.push(b'}');
             rows_in_batch += 1;
             if rows_in_batch >= cfg.batch_size
                 && !flush_batch(
@@ -618,27 +621,25 @@ fn produce_range(
                     &mut has_dates,
                     cfg.batch_size,
                     tx,
+                    recycle_rx,
                 )
             {
                 return Ok(());
             }
         }
     } else {
-        let mut slots: Vec<CellVal> = Vec::new();
         for row in rows_iter {
-            if slots.len() < row.len() {
-                slots.resize_with(row.len(), || CellVal::Empty);
+            if rows_in_batch > 0 {
+                batch_buf.push(b',');
             }
+            batch_buf.push(b'[');
             for (col, cell) in row.iter().enumerate() {
-                slots[col] = data_to_cell_val(cell, cfg.preserve_dates);
+                if col > 0 {
+                    batch_buf.push(b',');
+                }
+                write_data(&mut batch_buf, cell, cfg.preserve_dates, &mut has_dates);
             }
-            serialize_array_row(
-                &mut batch_buf,
-                rows_in_batch == 0,
-                &mut slots,
-                row.len(),
-                &mut has_dates,
-            );
+            batch_buf.push(b']');
             rows_in_batch += 1;
             if rows_in_batch >= cfg.batch_size
                 && !flush_batch(
@@ -647,6 +648,7 @@ fn produce_range(
                     &mut has_dates,
                     cfg.batch_size,
                     tx,
+                    recycle_rx,
                 )
             {
                 return Ok(());
@@ -662,7 +664,11 @@ fn produce_range(
     Ok(())
 }
 
-fn produce_xls(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), String> {
+fn produce_xls(
+    cfg: &ReaderConfig,
+    tx: &SyncSender<BatchMessage>,
+    recycle_rx: &Receiver<Vec<u8>>,
+) -> Result<(), String> {
     let mut wb: Xls<_> = open_workbook(&cfg.path)
         .map_err(|e| format!("Failed to open .xls file \"{}\": {e}", cfg.path.display()))?;
     let resolved = resolve_sheet_name(
@@ -673,10 +679,14 @@ fn produce_xls(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), 
     let range = wb
         .worksheet_range(&resolved)
         .map_err(|e| format!("Failed to read sheet \"{resolved}\": {e}"))?;
-    produce_range(&range, cfg, tx)
+    produce_range(&range, cfg, tx, recycle_rx)
 }
 
-fn produce_auto(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), String> {
+fn produce_auto(
+    cfg: &ReaderConfig,
+    tx: &SyncSender<BatchMessage>,
+    recycle_rx: &Receiver<Vec<u8>>,
+) -> Result<(), String> {
     let mut wb = open_workbook_auto(&cfg.path)
         .map_err(|e| format!("Failed to open workbook \"{}\": {e}", cfg.path.display()))?;
     let resolved = resolve_sheet_name(
@@ -687,10 +697,14 @@ fn produce_auto(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(),
     let range = wb
         .worksheet_range(&resolved)
         .map_err(|e| format!("Failed to read sheet \"{resolved}\": {e}"))?;
-    produce_range(&range, cfg, tx)
+    produce_range(&range, cfg, tx, recycle_rx)
 }
 
-fn produce_csv(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), String> {
+fn produce_csv(
+    cfg: &ReaderConfig,
+    tx: &SyncSender<BatchMessage>,
+    recycle_rx: &Receiver<Vec<u8>>,
+) -> Result<(), String> {
     let delim = effective_delimiter(&cfg.path, cfg.type_hint.as_deref(), cfg.delimiter);
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(false)
@@ -700,7 +714,7 @@ fn produce_csv(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), 
         .map_err(|e| format!("Failed to open CSV file \"{}\": {e}", cfg.path.display()))?;
 
     let mut record = csv::StringRecord::new();
-    let mut batch_buf: Vec<u8> = Vec::with_capacity(cfg.batch_size * 64);
+    let mut batch_buf: Vec<u8> = take_batch_buf(recycle_rx, cfg.batch_size * 64);
     batch_buf.push(b'[');
     let mut rows_in_batch: usize = 0;
     let mut has_dates = false;
@@ -724,28 +738,27 @@ fn produce_csv(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), 
                 HeaderPlan::from_headers(&raw_headers, &cfg.select_columns)
             }
         };
-        let mut slots: Vec<CellVal> = (0..plan.num_slots).map(|_| CellVal::Empty).collect();
 
         while rdr
             .read_record(&mut record)
             .map_err(|e| format!("Failed to read CSV row: {e}"))?
         {
+            if rows_in_batch > 0 {
+                batch_buf.push(b',');
+            }
+            batch_buf.push(b'{');
             for (slot, &col) in plan.active_cols.iter().enumerate() {
-                if let Some(field) = record.get(col) {
-                    slots[slot] = if field.is_empty() {
-                        CellVal::Empty
-                    } else {
-                        CellVal::Str(field.to_string())
-                    };
+                match record.get(col) {
+                    Some(field) if !field.is_empty() => {
+                        batch_buf.extend_from_slice(&plan.key_prefixes[slot]);
+                        push_json_str(&mut batch_buf, field);
+                    }
+                    _ => {
+                        batch_buf.extend_from_slice(&plan.empty_slots[slot]);
+                    }
                 }
             }
-            serialize_object_row(
-                &mut batch_buf,
-                rows_in_batch == 0,
-                &plan,
-                &mut slots,
-                &mut has_dates,
-            );
+            batch_buf.push(b'}');
             rows_in_batch += 1;
             if rows_in_batch >= cfg.batch_size
                 && !flush_batch(
@@ -754,41 +767,39 @@ fn produce_csv(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), 
                     &mut has_dates,
                     cfg.batch_size,
                     tx,
+                    recycle_rx,
                 )
             {
                 return Ok(());
             }
         }
     } else {
-        let mut slots: Vec<CellVal> = Vec::new();
         let mut is_first = true;
         while rdr
             .read_record(&mut record)
             .map_err(|e| format!("Failed to read CSV row: {e}"))?
         {
-            if slots.len() < record.len() {
-                slots.resize_with(record.len(), || CellVal::Empty);
+            if rows_in_batch > 0 {
+                batch_buf.push(b',');
             }
+            batch_buf.push(b'[');
             for (col, field) in record.iter().enumerate() {
+                if col > 0 {
+                    batch_buf.push(b',');
+                }
                 let text = if is_first && col == 0 {
                     field.strip_prefix('\u{FEFF}').unwrap_or(field)
                 } else {
                     field
                 };
-                slots[col] = if text.is_empty() {
-                    CellVal::Empty
+                if text.is_empty() {
+                    batch_buf.extend_from_slice(b"\"\"");
                 } else {
-                    CellVal::Str(text.to_string())
-                };
+                    push_json_str(&mut batch_buf, text);
+                }
             }
             is_first = false;
-            serialize_array_row(
-                &mut batch_buf,
-                rows_in_batch == 0,
-                &mut slots,
-                record.len(),
-                &mut has_dates,
-            );
+            batch_buf.push(b']');
             rows_in_batch += 1;
             if rows_in_batch >= cfg.batch_size
                 && !flush_batch(
@@ -797,6 +808,7 @@ fn produce_csv(cfg: &ReaderConfig, tx: &SyncSender<BatchMessage>) -> Result<(), 
                     &mut has_dates,
                     cfg.batch_size,
                     tx,
+                    recycle_rx,
                 )
             {
                 return Ok(());

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 require __DIR__ . '/_bootstrap.php';
 
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
-use Chaungoclong\SimpleExcel\SimpleExcelWriter;
+use Chaungoclong\SimpleExcel\Reader;
+use Chaungoclong\SimpleExcel\Writer;
 
 $format = 'csv';
 $totalRows = 1_000_000;
@@ -39,7 +39,7 @@ if (! is_file($file)) {
     echo "Generating {$file}...\n";
     $writeStart = hrtime(true);
 
-    $writer = SimpleExcelWriter::create($file);
+    $writer = Writer::create($file);
     $writer->addHeader(['ID', 'Code', 'Label', 'Amount']);
 
     for ($i = 1; $i <= $totalRows; $i++) {
@@ -67,7 +67,7 @@ $readStart = hrtime(true);
 $count = 0;
 $lastId = null;
 
-SimpleExcelReader::create($file)
+Reader::create($file)
     ->getRows()
     ->each(function (array $row) use (&$count, &$lastId): void {
         $count++;

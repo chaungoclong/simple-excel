@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-24
+
+### Added
+
+- Zero-dependency lazy stream `RowStream` (`final readonly class` implementing `Countable` and `IteratorAggregate`) with `chunk()`, `each()`, `map()`, `filter()`, `skip()`, `take()`, `first()`, `all()`, and `count()`.
+- `Reader::getBatches(?int $batchSize = null)` to stream decoded Rust batches directly without unpacking/re-chunking rows in PHP.
+- Modern PHP 8.4 value types and DTOs under `src/Support/`:
+  - `FileType` backed enum (`xls`, `xlsx`, `xlsm`, `xlsb`, `csv`, `ods`, `tsv`) with magic-byte/MIME detection.
+  - `HeaderTransformer` (`final readonly class`) with pure PHP UTF-8 `snakeCase()`.
+  - `DateHydrator` (`final readonly class`) for UTC `DateTimeImmutable` hydration.
+  - `ReaderOptions` and `WriterOptions` (`final readonly class` DTOs) replacing multi-argument FFI wrapper signatures.
+- Unit tests `tests/RowStreamTest.php` and `tests/HeaderTransformerTest.php`.
+
+### Changed
+
+- Removed `illuminate/support` from runtime dependencies (**0 Composer runtime dependencies**: `php: ^8.4` and `ext-ffi` only).
+- Renamed `SimpleExcelReader` → `Reader`, `SimpleExcelWriter` → `Writer`, and moved `Ffi\RustLibrary` → `RustLibrary` (no single-class directories).
+- Adopted PHP 8.4 typed class constants, `final readonly class` where applicable, and named arguments throughout `src/`.
+- Replaced magic strings/numbers across `Reader`, `Writer`, `RustLibrary`, and `FileType` with enums and typed constants.
+
+### Removed
+
+- `illuminate/support` runtime dependency (and transitive `illuminate/collections`, `nesbot/carbon`, `voku/portable-ascii`, etc.).
+- `SimpleExcelReader`, `SimpleExcelWriter`, and `Ffi\RustLibrary` (replaced by `Reader`, `Writer`, and `RustLibrary`).
+
 ## [2.0.0] - 2026-12-24
 
 ### Added
@@ -60,7 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ext-libxls` requirement for PIE auto-installation and host/Docker setup documentation.
 - Streaming benchmarks for max BIFF8 `.xls` (65,536 rows) and 1M-row CSV/XLSX files.
 
-[Unreleased]: https://github.com/chaungoclong/simple-excel/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/chaungoclong/simple-excel/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/chaungoclong/simple-excel/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/chaungoclong/simple-excel/compare/v1.0.2...v2.0.0
 [1.0.2]: https://github.com/chaungoclong/simple-excel/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/chaungoclong/simple-excel/compare/v1.0.0...v1.0.1

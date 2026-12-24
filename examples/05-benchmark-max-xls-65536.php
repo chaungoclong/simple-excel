@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/_bootstrap.php';
 
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xls as XlsWriter;
 
@@ -63,7 +63,7 @@ echo sprintf("=== BIFF8 Max .xls Benchmark: %s (%.2f MB) ===\n", $file, $fileSiz
 
 // 1. Early termination benchmark
 $earlyStart = hrtime(true);
-$earlyRows = SimpleExcelReader::create($file)->getRows()->take(5)->all();
+$earlyRows = Reader::create($file)->getRows()->take(5)->all();
 $earlySeconds = (hrtime(true) - $earlyStart) / 1e9;
 echo sprintf(
     "Early stop take(5): %d rows in %.3fs (peak PHP memory: %.2f MB)\n",
@@ -77,7 +77,7 @@ $readStart = hrtime(true);
 $count = 0;
 $lastId = null;
 
-SimpleExcelReader::create($file)
+Reader::create($file)
     ->getRows()
     ->each(function (array $row) use (&$count, &$lastId): void {
         $count++;

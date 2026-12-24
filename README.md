@@ -4,7 +4,8 @@ High-performance streaming Excel & CSV reader/writer for PHP 8.4+, powered by a 
 
 - **Formats supported (Read):** `.xlsx`, `.xlsm`, `.xls` (BIFF5/BIFF8), `.xlsb`, `.ods`, `.csv`, `.tsv`
 - **Formats supported (Write):** `.xlsx` (multi-sheet), `.csv`, `.tsv` (with optional UTF-8 BOM)
-- **Zero PHP spreadsheet dependencies** — no `spatie/simple-excel` or `openspout` required.
+- **Zero Composer runtime dependencies** — requires only `php: ^8.4` and `ext-ffi` (no `illuminate/support`, `spatie/simple-excel`, or `openspout`).
+- **Modern PHP 8.4 OOP API:** `Reader`, `Writer`, `RowStream`, backed `FileType` enum, `final readonly class` DTOs/helpers, typed class constants, and named arguments.
 - **Pipelined streaming:** Rust parses and serializes batches on a background thread while PHP decodes & processes the previous batch.
 - **Column projection:** optional `selectColumns([...])` skips unused columns directly in Rust for minimal RAM usage.
 
@@ -96,40 +97,51 @@ Note: when building the `cdylib` on Alpine (`musl`), `RUSTFLAGS="-C target-featu
 ### Reading (`.xlsx`, `.xls`, `.xlsb`, `.ods`, `.csv`, `.tsv`)
 
 ```php
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
 
-// Stream all rows as an Illuminate LazyCollection
-$rows = SimpleExcelReader::create('data.xlsx')
-    ->getRows();
+// Stream rows via foreach (zero-dependency RowStream)
+foreach (Reader::create('data.xlsx')->getRows() as $row) {
+    // $row is an associative array keyed by header
+}
 
-// Project only needed columns in Rust for minimum RAM usage
-SimpleExcelReader::create('data.xlsx')
+// Project only needed columns in Rust & receive batches directly (minimal RAM)
+Reader::create('data.xlsx')
     ->selectColumns(['グロス', '進行フェーズ', '大エリア'])
-    ->batchSize(1000)
-    ->getRows()
-    ->chunk(1000)
-    ->each(function ($batch): void {
+    ->getBatches(batchSize: 1000)
+    ->each(function (array $batch): void {
         foreach ($batch as $row) {
             // ...
         }
     });
 
-// Read .xls with Vietnamese UTF-8, sheet selection, and header transforms
-$rows = SimpleExcelReader::create('report.xls')
+// Read .xls with Vietnamese UTF-8, sheet selection, filter/map, and early stop
+$rows = Reader::create('report.xls')
     ->fromSheetName('Báo cáo')
+    ->trimHeaderRow()
     ->headersToSnakeCase()
     ->skip(1)
-    ->take(100)
     ->getRows()
+    ->take(100)
     ->all();
+```
+
+### Laravel `LazyCollection` Interop
+
+Because `RowStream` implements `IteratorAggregate`, Laravel users can wrap it directly without any package dependency:
+
+```php
+use Chaungoclong\SimpleExcel\Reader;
+use Illuminate\Support\LazyCollection;
+
+$collection = LazyCollection::make(Reader::create('data.xlsx')->getRows());
 ```
 
 ### Writing (`.xlsx`, `.csv`, `.tsv`)
 
 ```php
-use Chaungoclong\SimpleExcel\SimpleExcelWriter;
+use Chaungoclong\SimpleExcel\Writer;
 
-SimpleExcelWriter::create('output.xlsx')
+Writer::create('output.xlsx')
     ->nameCurrentSheet('Scores')
     ->addRow(['name' => 'Nguyễn Văn An', 'score' => 95])
     ->addRow(['name' => 'Trần Thị Bình', 'score' => 88])

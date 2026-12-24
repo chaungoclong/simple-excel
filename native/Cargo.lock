@@ -475,7 +475,9 @@ version = "2.0.0"
 dependencies = [
  "calamine",
  "csv",
+ "itoa",
  "rust_xlsxwriter",
+ "ryu",
  "serde_json",
 ]
 

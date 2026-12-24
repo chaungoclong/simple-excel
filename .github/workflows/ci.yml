@@ -2,13 +2,22 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, '*.x']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  quality:
-    name: Quality (PER-CS2.0 & PHPStan Level 9)
+  php-quality:
+    name: PHP Quality (PER-CS2.0 & PHPStan Level 9)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -31,12 +40,17 @@ jobs:
   rust-quality:
     name: Rust Quality (rustfmt & clippy)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
 
       - name: Check formatting (rustfmt)
         working-directory: native
@@ -49,12 +63,17 @@ jobs:
   build-linux-gnu:
     name: Build Linux GNU (glibc >= 2.17)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
 
       - uses: mlugg/setup-zig@v2
         with:
@@ -87,6 +106,7 @@ jobs:
   build-linux-musl:
     name: Build Linux musl (Alpine)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: rust:1-alpine
     steps:
@@ -109,6 +129,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: [build-linux-gnu, build-linux-musl]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -175,11 +196,17 @@ jobs:
 
   tests-macos:
     name: macOS arm64 (PHP 8.4)
+    needs: [php-quality, rust-quality]
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 require __DIR__ . '/_bootstrap.php';
 
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
 
 $file = $argv[1] ?? exampleBasicXlsPath();
 
 echo "=== Reading basic .xls: {$file} ===\n";
 
-$reader = SimpleExcelReader::create($file);
+$reader = Reader::create($file);
 $rows = $reader->getRows();
 
 foreach ($rows as $index => $row) {

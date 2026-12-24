@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 require __DIR__ . '/_bootstrap.php';
 
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
 
 $file = $argv[1] ?? exampleMultiSheetXlsPath();
 
-$reader = SimpleExcelReader::create($file);
+$reader = Reader::create($file);
 echo 'Sheets: ' . implode(', ', $reader->getSheetNames()) . "\n\n";
 
 echo "=== Sheet #2 (1-based) with headersToSnakeCase() ===\n";
-$orders = SimpleExcelReader::create($file)
+$orders = Reader::create($file)
     ->fromSheet(2)
     ->headersToSnakeCase()
     ->getRows()
@@ -20,7 +20,7 @@ $orders = SimpleExcelReader::create($file)
 echo json_encode($orders, JSON_UNESCAPED_UNICODE) . "\n\n";
 
 echo "=== Sheet named 'Báo cáo' with useHeaders() ===\n";
-$report = SimpleExcelReader::create($file)
+$report = Reader::create($file)
     ->fromSheetName('Báo cáo')
     ->useHeaders(['chi_tieu', 'gia_tri'])
     ->getRows()
@@ -28,7 +28,7 @@ $report = SimpleExcelReader::create($file)
 echo json_encode($report, JSON_UNESCAPED_UNICODE) . "\n\n";
 
 echo "=== Sheet #1 with noHeaderRow() ===\n";
-$raw = SimpleExcelReader::create($file)
+$raw = Reader::create($file)
     ->fromSheet(1)
     ->noHeaderRow()
     ->getRows()

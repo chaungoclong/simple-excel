@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 use Chaungoclong\SimpleExcel\Exceptions\XlsReadException;
-use Chaungoclong\SimpleExcel\Ffi\RustLibrary;
-use Chaungoclong\SimpleExcel\SimpleExcelReader;
+use Chaungoclong\SimpleExcel\Reader;
+use Chaungoclong\SimpleExcel\RustLibrary;
 use Chaungoclong\SimpleExcel\Tests\Support\XlsFixtureGenerator;
 
 it('loads libsimple_excel from system library path without override', function () {
@@ -14,7 +14,7 @@ it('loads libsimple_excel from system library path without override', function (
 });
 
 it('reads Vietnamese UTF-8, ints, floats, booleans, dates, blanks, and formulas from .xls', function () {
-    $rows = SimpleExcelReader::create(XlsFixtureGenerator::path('basic.xls'))
+    $rows = Reader::create(XlsFixtureGenerator::path('basic.xls'))
         ->noHeaderRow()
         ->getRows()
         ->all();
@@ -46,7 +46,7 @@ it('reads Vietnamese UTF-8, ints, floats, booleans, dates, blanks, and formulas 
 
 it('reads sheet names and selects sheets by 1-based index or name', function () {
     $path = XlsFixtureGenerator::path('multi_sheet.xls');
-    $reader = SimpleExcelReader::create($path);
+    $reader = Reader::create($path);
 
     expect($reader->getSheetNames())->toBe(['Users', 'Orders', 'Báo cáo'])
         ->and($reader->hasSheet('Orders'))->toBeTrue()
@@ -59,7 +59,7 @@ it('reads sheet names and selects sheets by 1-based index or name', function () 
         ['ORD-02', 250000],
     ]);
 
-    $report = SimpleExcelReader::create($path)->fromSheetName('Báo cáo')->noHeaderRow()->getRows()->all();
+    $report = Reader::create($path)->fromSheetName('Báo cáo')->noHeaderRow()->getRows()->all();
     expect($report)->toBe([
         ['Metric', 'Value'],
         ['Doanh thu', 400000],
@@ -67,16 +67,16 @@ it('reads sheet names and selects sheets by 1-based index or name', function () 
 });
 
 it('throws clear exceptions for missing files, invalid files, and missing sheets', function () {
-    expect(fn() => SimpleExcelReader::create('/nonexistent/file.xls')->getRows()->all())
+    expect(fn() => Reader::create('/nonexistent/file.xls')->getRows()->all())
         ->toThrow(XlsReadException::class);
 
-    expect(fn() => SimpleExcelReader::create(XlsFixtureGenerator::path('sample.csv'), 'xls')->getRows()->all())
+    expect(fn() => Reader::create(XlsFixtureGenerator::path('sample.csv'), 'xls')->getRows()->all())
         ->toThrow(XlsReadException::class);
 
-    expect(fn() => SimpleExcelReader::create(XlsFixtureGenerator::path('multi_sheet.xls'))->fromSheet(99)->getRows()->all())
+    expect(fn() => Reader::create(XlsFixtureGenerator::path('multi_sheet.xls'))->fromSheet(99)->getRows()->all())
         ->toThrow(XlsReadException::class);
 
-    expect(fn() => SimpleExcelReader::create(XlsFixtureGenerator::path('multi_sheet.xls'))->fromSheetName('Missing')->getRows()->all())
+    expect(fn() => Reader::create(XlsFixtureGenerator::path('multi_sheet.xls'))->fromSheetName('Missing')->getRows()->all())
         ->toThrow(XlsReadException::class);
 });
 
@@ -84,7 +84,7 @@ it('allows runtime loading on CLI when ffi.enable=preload', function () {
     $autoload = dirname(__DIR__) . '/vendor/autoload.php';
     $fixture = XlsFixtureGenerator::path('basic.xls');
     $script = sprintf(
-        'require %s; $rows = \Chaungoclong\SimpleExcel\SimpleExcelReader::create(%s)->noHeaderRow()->getRows()->all(); echo $rows[1][0];',
+        'require %s; $rows = \Chaungoclong\SimpleExcel\Reader::create(%s)->noHeaderRow()->getRows()->all(); echo $rows[1][0];',
         var_export($autoload, true),
         var_export($fixture, true),
     );
@@ -99,7 +99,7 @@ it('allows runtime loading on CLI when ffi.enable=preload', function () {
 it('throws FfiNotEnabledException when ffi.enable=false', function () {
     $autoload = dirname(__DIR__) . '/vendor/autoload.php';
     $script = sprintf(
-        'require %s; try { (new \Chaungoclong\SimpleExcel\Ffi\RustLibrary())->version(); exit(1); } catch (\Chaungoclong\SimpleExcel\Exceptions\FfiNotEnabledException $e) { echo $e->getMessage(); exit(0); }',
+        'require %s; try { (new \Chaungoclong\SimpleExcel\RustLibrary())->version(); exit(1); } catch (\Chaungoclong\SimpleExcel\Exceptions\FfiNotEnabledException $e) { echo $e->getMessage(); exit(0); }',
         var_export($autoload, true),
     );
 

@@ -10,8 +10,10 @@
     },
     "require": {
         "php": "^8.4",
-        "ext-ffi": "*",
-        "illuminate/support": "^11.0 || ^12.0"
+        "ext-ffi": "*"
+    },
+    "suggest": {
+        "illuminate/collections": "Wrap RowStream with LazyCollection::make() if desired in Laravel apps."
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",
